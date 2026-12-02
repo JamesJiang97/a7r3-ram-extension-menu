@@ -6,14 +6,20 @@
 
 ---
 
-## 1. 14-bit B 门（`av-cam.bin` 2 字节补丁）
+## 1. 14-bit B 门（`av-cam.bin` v3 补丁，单扇区 96 字节跨度 / 9 处改动字节）
 
 - **适用固件**：ILCE-7RM3 v3.10（`partition_3/av-cam.bin`）
   - 大小：`18,268,416` 字节（`0x116c100`）
   - 原版 SHA-256：`35e3ff3f931fa725928ab8c7493d4b9842e1f90c3fa7b90ab4e23274256dd800`
+  - v3 补丁后 SHA-256：`49d113aab9af432c9acd40a53cc563fd6e4c9ff5024674d3a9af128c2ce32f20`
 - **补丁原理**：
-  - 文件偏移 `0x00345b14`：`cbnz r3, #70`（`1b bb`）→ `nop`（`00 bf`）
-  - 保留 `[r4 + #2038]`（长曝光降噪 LENR）门控不动：仅在 LENR 关闭时放行进入 14-bit 读出模式（IMX251 `55 / 80 / 56 / 81`），同时保持 LENR 开启时回退 12-bit 以规避暗场减法潜在的位宽不匹配风险。
+  - BULB 单拍实际使用 `CaptureMode = 0x00` 进入 `0x345998`（`tbh case 0x00 -> 0x345a02`），原厂逻辑被两道门锁连续拦截：第一道是 `0x345b56` 检查 `[r4 + #0x7f6]`（曝光 >1s / BULB 标志），第二道是曝光前 `0x34be6c(r4, 0)` 对 `is_bulb==1` 强行置位 `[r4 + #0x6390] = 1`，在 `0x345b14` 再次退出回 12-bit。
+  - v3 补丁在单个 512 字节 FAT 扇区（`0x345a00..0x345bff`）内的 `0x00345AFE..0x00345B5D`（96 字节跨度，仅改 9 个字节）重排检查分支：
+    - `0x345afe`: `2a d0`（`beq #0x345b56`）→ `05 d0`（`beq #0x345b0c`）
+    - `0x345b0a`: `24 e0`（`b #0x345b56`）→ `00 bf`（`nop`）
+    - `0x345b14`: `1b bb`（`cbnz r3, #0x345b5e`）→ `fb b9`（`cbnz r3, #0x345b56`）
+    - `0x345b56..0x345b5d`: `94 f8 f6 37 00 2b d6 d0`（检查 `[r4 + #0x7f6]`）→ `d4 f8 b8 31 00 2b db d0`（改为检查 `SET_LONG_EXP_NR` 菜单状态 `[r4 + #0x1b8]`，若为 `0` 则放行进入 `0x345b16` 升级 14-bit 读出模式 `0x37 / 0x38 / 0x50 / 0x51`）
+  - 仅在长曝光降噪（LENR）关闭时放行 BULB 14-bit 读出；当 LENR 开启（`[r4 + #0x1b8] != 0`）或普通单拍开启 LENR 时自动回退 12-bit，避免与暗场减法流水线产生位宽冲突。
 
 ### 生成与校验补丁固件
 
@@ -21,9 +27,28 @@
 # 生成打好补丁的 av-cam_14bit_bulb.bin（默认输出到 flash_mods/out/，已被 *.bin 忽略）
 python flash_mods/patch_avcam_14bit_bulb.py
 
-# 校验已生成镜像（核对大小、上下文窗口及相对原版仅差 0x345b14..0x345b15 两字节）
+# 校验已生成镜像（核对大小、96 字节上下文窗口、v3 SHA-256 及相对原版仅差 9 个字节）
 python flash_mods/patch_avcam_14bit_bulb.py --verify flash_mods/out/av-cam_14bit_bulb.bin
 ```
+
+### 实机刷写与一键回滚（USB Service Mode）
+
+[flash_avcam_14bit_bulb.py](flash_avcam_14bit_bulb.py) 通过 USB Service Mode 在机内直接完成单扇区原地补丁与完整哈希复核（仅修改 `/system/av-cam.bin` 偏移 `0x00345AFE..0x00345B5D`，若检测到旧版 v1 `0x00345B14` 或 v2 `0x003459F0` 补丁会自动先安全还原再升级，不碰 Boot 分区、分区表或原厂备份）：
+
+1. **只读预检**（核对 `/system`、`/log` 挂载、原版/补丁 MD5/SHA-1 与 `/dev/nflasha5` 热启快照状态）：
+   ```powershell
+   python flash_mods/flash_avcam_14bit_bulb.py --status
+   ```
+2. **安全刷写**（强制先拷贝至 `/log/av-cam.test` 执行原地演练并校验 MD5/SHA-1，通过并清理后再以 `O_RDWR` 原地写入 `/system/av-cam.bin`、`fsync` 并二次校验全文件哈希）：
+   ```powershell
+   python flash_mods/flash_avcam_14bit_bulb.py --flash
+   ```
+3. **一键回滚**（同样先在 `/log/av-cam.test` 预演验证，再还原为原版并复核原厂 MD5/SHA-1）：
+   ```powershell
+   python flash_mods/flash_avcam_14bit_bulb.py --rollback
+   ```
+
+> 如需在刷写后恢复 Windows 原生 `USBSTOR` 驱动，可在上述命令后追加 `--restore-driver`，或运行 `python tools/a7r3_addon_console.py restore-driver`。
 
 ---
 
