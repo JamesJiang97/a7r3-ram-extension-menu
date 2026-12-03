@@ -29,15 +29,16 @@
 | 项目 | 内容 |
 | --- | --- |
 | 当前版本 | [`v2.2.2-native-tab7`](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/tag/v2.2.2-native-tab7)（[全部 Releases](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/latest)，`prebuilt/` 已同步包含分支最新编译产物） |
-| 随仓库内置路径 | [`prebuilt/demo_native_tab7_ram.so`](prebuilt/demo_native_tab7_ram.so)（`141,096 bytes`，纯原创零 Sony 固件字节，开箱即用） |
-| SHA-256 校验 | `1a413ec94d7ea71b0e7784c842aa881917a6c154cd09c8e0a750efe361a3613c` |
+| 随仓库内置 `.so` | [`prebuilt/demo_native_tab7_ram.so`](prebuilt/demo_native_tab7_ram.so)（`160,180 bytes`，纯原创零 Sony 固件字节，开箱即用） |
+| `.so` SHA-256 | `813936da465c60397cfed96131be63356f843b7847d028474bc81f01c5571354` |
+| 随仓库内置 LUT `.ko` | [`prebuilt/a7r3_fl4.ko`](prebuilt/a7r3_fl4.ko)（`17,408 bytes`，`aed98698...ab4d6`）与 [`prebuilt/a7r3_lut_probe.ko`](prebuilt/a7r3_lut_probe.ko)（`3,856 bytes`，`5b1e8687...9fdff`） |
 | 独立 Release 镜像 | [`demo_native_tab7_ram.so`](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/latest/download/demo_native_tab7_ram.so)（仅当删空 `prebuilt/` 且无本地 `build/` 时兜底拉取） |
 
 ---
 
-## 机内功能与菜单一览（2 页共 12 项）
+## 机内功能与菜单一览（3 页共 18 项）
 
-注入成功后，在相机按下 `MENU` 键，顶栏右侧会出现原厂风格的**第 7 个大类「拓展菜单」**（共 2 页、12 个交互项）：
+注入成功后，在相机按下 `MENU` 键，顶栏右侧会出现原厂风格的**第 7 个大类「拓展菜单」**（共 3 页、18 个交互项）：
 
 | 页码 | 菜单项 | 类型 | 功能说明 |
 | --- | --- | --- | --- |
@@ -53,11 +54,19 @@
 | 第 2 页 | **实时取景画幅遮罩** | 四档选择 | 在实时取景画面通过原生 `ACT_IconGridLine` GPU 合成叠加 `关闭` / `4:3` / `1:1` / `2.35:1` 构图遮罩 |
 | 第 2 页 | **遮罩显示样式** | 三档选择 | 设置实时取景画幅遮罩的显示风格：`半透明` / `纯黑` / `仅框线` |
 | 第 2 页 | **恢复全部默认设置** | 执行 | 一键将拓展菜单内所有增强开关、遮罩与音效选项恢复为默认关闭状态 |
+| 第 3 页 | **自定义 LUT 风格** | 列表选择 | 实时切换机内胶片/LUT 色彩风格（`关闭` + 最多 18 组风格），同步作用于实时取景、EVF 与直出 JPEG；未加载 `a7r3_fl4.ko` 或有效风格包时自动置灰 |
+| 第 3 页 | **LUT 强度** | 10 档选择 | 调节自定义 LUT 混合强度（`10%` ～ `100%`），矩阵、系数、3D 网格与 Gamma 同步插值 |
+| 第 3 页 | **LUT 对比度** | 7 档选择 | 微调曲线对比度（`-6` ～ `+6`） |
+| 第 3 页 | **LUT 饱和度** | 7 档选择 | 微调色彩饱和度（`-6` ～ `+6`） |
+| 第 3 页 | **LUT 褪色** | 10 档选择 | 抬升暗部黑位营造胶片褪色感（`0` ～ `9`） |
+| 第 3 页 | **刷新SD卡LUT包** | 执行 + 弹窗 | 从卡槽 1 / 卡槽 2（FAT32 / exFAT）`/LUT/` 或 `/ZVC/` 目录热加载 `ZVLOOK01` `.bin` 风格包 |
 
 ### 模块与源码对应关系
 
 - 入口与线程管理：[`src/entries/demo_native_tab7.c`](src/entries/demo_native_tab7.c)
 - 原生第 7 大类与设置节点树：[`src/modules/a7r3_native_tab7.c`](src/modules/a7r3_native_tab7.c)
+- 自定义 LUT 管理与 SD 卡热加载：[`src/modules/a7r3_lut.c`](src/modules/a7r3_lut.c) / [`src/modules/a7r3_lut.h`](src/modules/a7r3_lut.h)
+- 纯 RAM 4 管线 LUT 内核模块与只读探针：[`src/kmod/`](src/kmod/)（编译生成 [`prebuilt/a7r3_fl4.ko`](prebuilt/a7r3_fl4.ko) 与 [`prebuilt/a7r3_lut_probe.ko`](prebuilt/a7r3_lut_probe.ko)，构建脚本 [`tools/build_lut_kmod.py`](tools/build_lut_kmod.py)）
 - 纯内存菜单触摸控制：[`src/modules/a7r3_menu_touch.c`](src/modules/a7r3_menu_touch.c)
 - 触控手势与连拍组手势：[`src/modules/a7r3_gesture.c`](src/modules/a7r3_gesture.c)
 - 实时取景画幅遮罩（GPU 合成）：[`src/modules/a7r3_frame_mask.c`](src/modules/a7r3_frame_mask.c)
@@ -185,6 +194,28 @@ ffmpeg -i input.mp3 -c:a pcm_s16le -ar 24000 -ac 1 shutter_custom.wav
 
 ---
 
+## 纯 RAM 自定义 LUT（可选高级功能）
+
+在纯 RAM 下通过临时内核模块 `a7r3_fl4.ko` 挂接 `av-cam.bin` 实时取景与直出 JPEG 的 4 条色彩管线（`3×3 Matrix`、`8-Coef`、`5×9×9 3D Grid`、`96 点 Gamma`），**不改动任何 Flash 分区**：
+
+1. **只读探针预检（推荐首次先跑，确认 6/6 点位全部匹配）**：
+   ```powershell
+   python tools/deploy_ram.py probe-lut
+   ```
+2. **随 LUT 内核模块与 `ZVLOOK01` 风格包一键部署**：
+   ```powershell
+   python tools/deploy_ram.py deploy --with-lut --lut-bundle <path/to/bundle.bin>
+   ```
+   也可以将 `.bin` 风格包放在相机存储卡 `/LUT/` 或 `/ZVC/` 目录，注入后在菜单第 3 页点击 **刷新SD卡LUT包** 热加载（支持 FAT32 与 exFAT）。
+3. **查询机内内核态命中与校准状态**：
+   ```powershell
+   python tools/deploy_ram.py lut-stat
+   ```
+   - **PP（S-Log / HLG）自动旁路保护**：检测到非标准创意风格 Gamma 分段轴（S-Log2/3、HLG 等）时自动旁路 4 条 LUT 管线，防止 Log 灰片被误套风格。
+   - **断电清除边界**：`a7r3_fl4.ko` 为避免 `rmmod` 瞬间图像线程滞留跳板而标记为 `[permanent]`；菜单切回「关闭」可即时直通原厂，彻底清除该内核模块需完全断电冷重启（关机后拔电池）。
+
+---
+
 ## 仓库目录结构
 
 ```text
@@ -203,7 +234,8 @@ a7r3-ram-extension-menu/
 ├── prebuilt/                          # 随仓库内置纯原创预编译 .so（开箱即用，零专有固件字节）
 ├── src/
 │   ├── core/                          # 核心 SDK：系统调用、显存读取、绘制、输入与按键钩子
-│   ├── modules/                       # 功能模块：第 7 大类、菜单触摸、手势、画幅遮罩、双显、对焦、音效
+│   ├── modules/                       # 功能模块：第 7 大类、自定义 LUT、触摸、手势、画幅遮罩、双显、对焦、音效
+│   ├── kmod/                          # 纯 RAM 自定义 LUT 4 管线内核模块与只读探针（a7r3_fl4.ko / a7r3_lut_probe.ko）
 │   ├── entries/                       # 主线入口：demo_native_tab7.c
 │   └── legacy/                        # 已暂停开发的 MD3 / 早期示例归档（默认不参与编译）
 ├── tools/
@@ -211,7 +243,8 @@ a7r3-ram-extension-menu/
 │   ├── a7r3_addon_console.py          # 统一交互式 / CLI 控制台
 │   ├── win_usb_driver.py              # Windows 临时 libusb-win32 驱动切换与全量还原管理器
 │   ├── win_driver/                    # 独立随附命令行助手 wdi-simple.exe（pbatard/libwdi v1.5.1, LGPL-3.0）
-│   ├── build_addon.py                 # freestanding 编译与 ELF 严格校验
+│   ├── build_addon.py                 # freestanding 编译 .so 与 ELF 严格校验
+│   ├── build_lut_kmod.py              # freestanding 编译 .ko（a7r3_fl4.ko / a7r3_lut_probe.ko）与符号校验
 │   ├── deploy_ram.py                  # 多重边界校验纯 RAM (/tmp_bt) 部署器
 │   ├── gen_dual_hud_payload.py        # 提取并校验 viewStlrec.uxc 生成运行时 dual_hud_payload.bin
 │   ├── gen_md3_assets.py              # （归档）仅 legacy MD3 使用

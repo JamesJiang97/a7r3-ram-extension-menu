@@ -3,6 +3,9 @@ build/
 *.so
 !prebuilt/
 !prebuilt/demo_native_tab7_ram.so
+*.ko
+!prebuilt/a7r3_fl4.ko
+!prebuilt/a7r3_lut_probe.ko
 *.o
 *.elf
 *.bin
