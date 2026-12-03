@@ -9,6 +9,7 @@ build/
 *.o
 *.elf
 *.bin
+!prebuilt/default-18.bin
 *.out
 
 # Local developer paths & generated/proprietary local headers (NEVER commit)

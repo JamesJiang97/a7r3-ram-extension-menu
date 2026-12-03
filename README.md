@@ -32,6 +32,7 @@
 | 随仓库内置 `.so` | [`prebuilt/demo_native_tab7_ram.so`](prebuilt/demo_native_tab7_ram.so)（`160,180 bytes`，纯原创零 Sony 固件字节，开箱即用） |
 | `.so` SHA-256 | `813936da465c60397cfed96131be63356f843b7847d028474bc81f01c5571354` |
 | 随仓库内置 LUT `.ko` | [`prebuilt/a7r3_fl4.ko`](prebuilt/a7r3_fl4.ko)（`17,408 bytes`，`aed98698...ab4d6`）与 [`prebuilt/a7r3_lut_probe.ko`](prebuilt/a7r3_lut_probe.ko)（`3,856 bytes`，`5b1e8687...9fdff`） |
+| 随仓库内置 LUT 风格包 | [`prebuilt/default-18.bin`](prebuilt/default-18.bin)（`38,832 bytes`，18 组风格开箱即用，SHA-256 `10324993...13484f`，MIT） |
 | 独立 Release 镜像 | [`demo_native_tab7_ram.so`](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/latest/download/demo_native_tab7_ram.so)（仅当删空 `prebuilt/` 且无本地 `build/` 时兜底拉取） |
 
 ---
@@ -97,7 +98,7 @@
    - 直接双击根目录 **[一键注入拓展菜单.bat](一键注入拓展菜单.bat)**（或以管理员运行 `python tools/a7r3_addon_console.py one-click`）。
    - 脚本会自动完成全部闭环并已在真实 Windows 环境验证通过：
      1. 自动请求 UAC 管理员权限，并检测补装缺失的 3 个 Python 依赖（`keystone-engine`、`pyusb`、`pycryptodomex`）；
-     2. 自动校验并选用仓库内置 [`prebuilt/demo_native_tab7_ram.so`](prebuilt/demo_native_tab7_ram.so)（本地有 `build/demo_native_tab7_ram.so` 时优先使用本地编译版）；
+     2. 自动校验并选用仓库内置 [`prebuilt/demo_native_tab7_ram.so`](prebuilt/demo_native_tab7_ram.so)、[`prebuilt/a7r3_fl4.ko`](prebuilt/a7r3_fl4.ko) 与 [`prebuilt/default-18.bin`](prebuilt/default-18.bin)（本地 `build/` 存在时优先使用本地编译版；附加 `--no-lut` 可跳过 LUT 内核模块）；
      3. 自动将内置驱动助手复制到临时目录（规避下载目录 / 工作区的 Low Mandatory Level 与 Mark-of-the-Web 限制），临时为 `054C:0BFF` 安装 `libusb-win32`；
      4. 自动切入 Service Mode 并临时绑定 `054C:0336` / `02A9`；
      5. 如本机尚无运行时双显载荷，自动从已连接相机只读提取 `viewStlrec.uxc`、校验 SHA-256 后生成并上传 `/tmp_bt/dual_hud_payload.bin`；
@@ -194,22 +195,20 @@ ffmpeg -i input.mp3 -c:a pcm_s16le -ar 24000 -ac 1 shutter_custom.wav
 
 ---
 
-## 纯 RAM 自定义 LUT（可选高级功能）
+## 纯 RAM 自定义 LUT（已内置 18 组风格，开箱即用）
 
-在纯 RAM 下通过临时内核模块 `a7r3_fl4.ko` 挂接 `av-cam.bin` 实时取景与直出 JPEG 的 4 条色彩管线（`3×3 Matrix`、`8-Coef`、`5×9×9 3D Grid`、`96 点 Gamma`），**不改动任何 Flash 分区**：
+双击 [`一键注入拓展菜单.bat`](一键注入拓展菜单.bat) 或运行 `python tools/a7r3_addon_console.py one-click` 时，现已**默认自动部署** `a7r3_fl4.ko` 与内置 18 组风格包 [`prebuilt/default-18.bin`](prebuilt/default-18.bin)，同步作用于实时取景、EVF 与直出 JPEG，**不改动任何 Flash 分区**：
 
-1. **只读探针预检（推荐首次先跑，确认 6/6 点位全部匹配）**：
+1. **只读探针预检（可选，确认 6/6 点位匹配）**：
    ```powershell
    python tools/deploy_ram.py probe-lut
    ```
-2. **随 LUT 内核模块与 `ZVLOOK01` 风格包一键部署**：
-   ```powershell
-   python tools/deploy_ram.py deploy --with-lut --lut-bundle <path/to/bundle.bin>
-   ```
-   也可以将 `.bin` 风格包放在相机存储卡 `/LUT/` 或 `/ZVC/` 目录，注入后在菜单第 3 页点击 **刷新SD卡LUT包** 热加载（支持 FAT32 与 exFAT）。
+2. **自定义包或仅纯用户态模式**：
+   - 使用自定义 `ZVLOOK01` `.bin` 包：`python tools/a7r3_addon_console.py one-click --lut-bundle <path/to/bundle.bin>`（也可将 `.bin` 放入相机存储卡 `/LUT/` 或 `/ZVC/` 目录，并在菜单第 3 页点 **刷新SD卡LUT包** 热加载，支持 FAT32 与 exFAT）。
+   - 跳过 LUT 内核模块（仅部署纯用户态插件，可通过 `quit` 无重启完整卸载）：`python tools/a7r3_addon_console.py one-click --no-lut`。
 3. **查询机内内核态命中与校准状态**：
    ```powershell
-   python tools/deploy_ram.py lut-stat
+   python tools/a7r3_addon_console.py lut-stat
    ```
    - **PP（S-Log / HLG）自动旁路保护**：检测到非标准创意风格 Gamma 分段轴（S-Log2/3、HLG 等）时自动旁路 4 条 LUT 管线，防止 Log 灰片被误套风格。
    - **断电清除边界**：`a7r3_fl4.ko` 为避免 `rmmod` 瞬间图像线程滞留跳板而标记为 `[permanent]`；菜单切回「关闭」可即时直通原厂，彻底清除该内核模块需完全断电冷重启（关机后拔电池）。

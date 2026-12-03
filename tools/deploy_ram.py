@@ -817,6 +817,9 @@ def main() -> int:
             if not args.lut_ko.is_file() and args.lut_ko == default_lut_ko and prebuilt_lut_ko.is_file():
                 args.lut_ko = prebuilt_lut_ko
             validate_arm32_kmod_elf(args.lut_ko)
+            prebuilt_bundle = SDK_DIR / "prebuilt" / "default-18.bin"
+            if args.lut_bundle is None and prebuilt_bundle.is_file():
+                args.lut_bundle = prebuilt_bundle
     elif args.action == "probe-lut":
         default_probe_ko = SDK_DIR / "build" / "a7r3_lut_probe.ko"
         prebuilt_probe_ko = SDK_DIR / "prebuilt" / "a7r3_lut_probe.ko"

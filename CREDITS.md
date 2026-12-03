@@ -12,6 +12,7 @@
 | --- | --- | --- | --- |
 | `tools/vendor/pmca/` | [ma1co/Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) (`ma1co`) | **MIT** | 按最小闭包精简内置的 USB Service Mode 握手、Senser 终端与 `/tmp_bt` 文件读写子集（去除 APK/商店/固件/TLS 等无关模块）；详见 [tools/vendor/pmca/README.md](tools/vendor/pmca/README.md) 与 [LICENSE-MIT.txt](tools/vendor/pmca/LICENSE-MIT.txt) |
 | `tools/win_driver/wdi-simple.exe` | [pbatard/libwdi](https://github.com/pbatard/libwdi) (`v1.5.1`) & [mcuee/libusb-win32](https://github.com/mcuee/libusb-win32) (`v1.4.0.0`) | **LGPL-3.0** / **GPL-3.0** | Windows 端独立子进程命令行工具，用于为相连 Sony 相机临时安装 `libusb0` 并在注入完成后通过 `pnputil` 卸载还原；详见 [tools/win_driver/README.md](tools/win_driver/README.md) 与 [LICENSE-LGPL-3.0.txt](tools/win_driver/LICENSE-LGPL-3.0.txt) |
+| `prebuilt/default-18.bin` | `dino2048/ZV-E10-Custom-LUT` (`dino2048`) | **MIT** | 内置 18 组默认 `ZVLOOK01` 胶片/风格色彩包（仅含公开数学 LUT 参数），保留上游 MIT 许可声明于 [prebuilt/LICENSE-default-18-MIT.txt](prebuilt/LICENSE-default-18-MIT.txt) |
 
 ---
 
