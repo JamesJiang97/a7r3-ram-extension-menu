@@ -8,6 +8,7 @@
 #include "a7r3_gesture.h"
 #include "a7r3_frame_mask.h"
 #include "a7r3_lut.h"
+#include "a7r3_kmod.h"
 #include "a7r3_native_tab7.h"
 
 #define GATE_ARM  "/tmp_bt/addon_arm"
@@ -50,6 +51,8 @@ static void *native_tab7_worker(void *arg)
     a7r3_menu_touch_install();
     a7r3_gesture_install();
     a7r3_frame_mask_install();
+    /* Card-side a7r3_fl4.ko must be loaded before the LUT module checks its device. */
+    a7r3_kmod_ensure_fl4();
     a7r3_lut_install();
 
     if (a7r3_native_tab7_install() != 0) {

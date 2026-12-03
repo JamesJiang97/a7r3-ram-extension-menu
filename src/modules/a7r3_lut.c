@@ -28,8 +28,8 @@
 #define MC_TNTFS_FCLOSE        0x0001abb1UL
 #define MC_TNTFS_FREAD         0x0001ac6dUL
 
-typedef void    *(*lut_fsys_get_drv_fn)(const char *path, uint8_t *out_fs_type);
-typedef int      (*lut_fsys_get_mutex_fn)(const char *path, int *out_mutex_id);
+typedef int      (*lut_fsys_get_drv_fn)(const char *path, void **out_drv);
+typedef int      (*lut_fsys_get_mutex_fn)(void *dev_name);
 typedef int      (*lut_fsys_unlock_dev_fn)(int mutex_id);
 typedef unsigned (*lut_fsys_mount_drives_fn)(void);
 typedef void     (*lut_fsys_set_ctx_fn)(void *ctx);
@@ -60,6 +60,19 @@ static char g_look_names[A7R3_LUT_MAX_TOTAL][32];
 static uint8_t g_bundle_buf[BUNDLE_BUF_CAP] __attribute__((aligned(16)));
 static A7r3LookSlotPacket g_pkt __attribute__((aligned(16)));
 static uint8_t g_find_info[128] __attribute__((aligned(16)));
+
+/* SD scan diagnostics (SDK_LUT_* markers): stage 1 acquire failed, 3 listing empty, 4 no matching .bin, 5 fopen failed */
+static unsigned g_sd_stage;
+static unsigned g_sd_fs;
+static unsigned g_sd_seen;
+static int g_sd_rc;
+static void diag_entry(const char *name, uint32_t fsz)
+{
+    a7r3_log_str("SDK_LUT_ENT=");
+    a7r3_log_str(name);
+    a7r3_log_str("\n");
+    a7r3_log_hex("SDK_LUT_ENT_SZ=", (unsigned long)fsz);
+}
 
 static lut_fsys_get_drv_fn     g_fsys_get_drv;
 static lut_fsys_get_mutex_fn   g_fsys_get_mutex;
@@ -396,9 +409,12 @@ static int read_tmp_bundle(unsigned *out_len)
 static int acquire_drive(char drive, void **out_drv, int *out_mutex, uint8_t *out_fs_type)
 {
     char root_path[8];
-    void *drv;
+    void *drv = NULL;
     int mutex_id = 0;
+    const uint32_t *state_ptr;
 
+    /* Same ABI as a7r3_shutter_sfx.c acquire_drive (verified on the camera):
+     * get_drv(path, &drv) returns an int status; the mutex id comes from the device-name slot. */
     if (!g_fsys_get_drv || !g_fsys_get_mutex || !g_fsys_unlock_dev)
         return -1;
     root_path[0] = drive;
@@ -406,13 +422,15 @@ static int acquire_drive(char drive, void **out_drv, int *out_mutex, uint8_t *ou
     root_path[2] = '\\';
     root_path[3] = '\0';
 
-    if (g_fsys_get_mutex(root_path, &mutex_id) != 0)
+    if (g_fsys_get_drv(root_path, &drv) != 0 || !drv || !a7r3_pm_readable(drv, 0x980u))
         return -1;
-    drv = g_fsys_get_drv(root_path, out_fs_type);
-    if (!drv || !a7r3_pm_readable(drv, 0x980u)) {
+    mutex_id = g_fsys_get_mutex((uint8_t *)drv + 0x954);
+    state_ptr = *(const uint32_t *const *)((const uint8_t *)drv + 0x135c);
+    if (!state_ptr || !a7r3_pm_readable(state_ptr, 4u) || ((*state_ptr) & 0x140u) != 0u) {
         g_fsys_unlock_dev(mutex_id);
         return -1;
     }
+    *out_fs_type = *((const uint8_t *)drv + 0x920);
     *out_drv = drv;
     *out_mutex = mutex_id;
     return 0;
@@ -426,8 +444,15 @@ static int try_read_sd_dir(char drive, const char *subdir, unsigned *out_len)
     char fpath[64];
     unsigned total = 0u;
 
-    if (acquire_drive(drive, &drv, &mutex_id, &fs_type) != 0)
+    g_sd_stage = 0u;
+    g_sd_fs = 0u;
+    g_sd_seen = 0u;
+    g_sd_rc = 0;
+    if (acquire_drive(drive, &drv, &mutex_id, &fs_type) != 0) {
+        g_sd_stage = 1u;
         return -1;
+    }
+    g_sd_fs = fs_type;
 
     {
         const char *dev_name = (const char *)drv + 0x954;
@@ -469,10 +494,14 @@ static int try_read_sd_dir(char drive, const char *subdir, unsigned *out_len)
             if (rc == 0)
                 pf_used = pf_alt;
         }
+        g_sd_rc = rc;
         while (rc == 0) {
             const char *fname = *(const char *const *)g_find_info;
             uint8_t fat_attr = g_find_info[0x26];
             uint32_t fsz = rd_le32(g_find_info + 0x08);
+            g_sd_seen++;
+            if (fname && a7r3_pm_readable(fname, 1u))
+                diag_entry(fname, fsz);
             if (fname && a7r3_pm_readable(fname, 1u) && !(fat_attr & 0x10u) &&
                 fname[0] != '.' && ends_with_ci4(fname, ".bin") &&
                 fsz >= BUNDLE_HEADER + 4u && fsz <= BUNDLE_MAX) {
@@ -486,6 +515,7 @@ static int try_read_sd_dir(char drive, const char *subdir, unsigned *out_len)
                 str_copy_cap(fpath + k, fname, (unsigned)sizeof(fpath) - k);
                 g_fsys_set_ctx(ctx);
                 fp = g_pf2_fopen(fpath, "r");
+                g_sd_stage = fp ? 0u : 5u;
                 if (fp) {
                     while (total < BUNDLE_BUF_CAP) {
                         uint32_t got = g_pf2_fread(g_bundle_buf + total, 1u, BUNDLE_BUF_CAP - total, fp);
@@ -549,6 +579,8 @@ static int try_read_sd_dir(char drive, const char *subdir, unsigned *out_len)
     }
 
     g_fsys_unlock_dev(mutex_id);
+    if (total < BUNDLE_HEADER + 4u && g_sd_stage == 0u)
+        g_sd_stage = g_sd_seen ? 4u : 3u;
     *out_len = total;
     return (total >= BUNDLE_HEADER + 4u) ? 0 : -1;
 }
@@ -576,15 +608,24 @@ static int try_load_bundle_internal(int prefer_sd)
         int d_idx;
         if (drives == 0u)
             drives = 0x7u;
+        a7r3_log_hex("SDK_LUT_MASK=", (unsigned long)drives);
         for (d_idx = 0; d_idx < 26 && !found; d_idx++) {
             unsigned dir_i;
             if (!(drives & (1u << (unsigned)d_idx)))
                 continue;
             for (dir_i = 0u; dir_i < 2u && !found; dir_i++) {
-                if (try_read_sd_dir((char)('A' + d_idx), dirs[dir_i], &len) == 0 &&
-                    parse_and_validate_bundle(g_bundle_buf, len, &new_cnt, &new_digest, tmp_names) == 0) {
+                int sd_rc = try_read_sd_dir((char)('A' + d_idx), dirs[dir_i], &len);
+                int pr = -9;
+                if (sd_rc == 0)
+                    pr = parse_and_validate_bundle(g_bundle_buf, len, &new_cnt, &new_digest, tmp_names);
+                a7r3_log_hex("SDK_LUT_SCAN=", ((unsigned long)(unsigned)('A' + d_idx) << 24) |
+                             ((unsigned long)dir_i << 20) | ((unsigned long)(g_sd_stage & 0xfu) << 16) |
+                             ((unsigned long)(g_sd_fs & 0xffu) << 8) | ((unsigned long)g_sd_seen & 0xffu));
+                a7r3_log_hex("SDK_LUT_SCAN_FSF=", (unsigned long)(unsigned)g_sd_rc & 0xffffu);
+                a7r3_log_hex("SDK_LUT_SCAN_LEN=", (unsigned long)len);
+                a7r3_log_hex("SDK_LUT_PARSE=", (unsigned long)(unsigned)pr & 0xffu);
+                if (sd_rc == 0 && pr == 0)
                     found = 1;
-                }
             }
         }
     }

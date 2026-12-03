@@ -1,0 +1,206 @@
+/* Card-side kernel module loader for the custom LUT (a7r3_fl4.ko), see a7r3_kmod.h.
+ *
+ * Uses the raw init_module / delete_module / syslog syscalls (ARM EABI numbers). The module image is read
+ * from the card into RAM, so nothing is written to /tmp_bt or to flash. Runs in im.elf (root, full caps). */
+#include "a7r3_kmod.h"
+#include "a7r3_sys.h"
+#include "a7r3_shutter_sfx.h"
+
+#define KMOD_SD_PROBE_PATH  "A7R3EXT\\LUT_PRB.KO"
+#define KMOD_SD_FL4_PATH    "A7R3EXT\\FL4.KO"
+#define KMOD_PROBE_NAME     "a7r3_lut_probe"
+#define KMOD_FL4_NAME       "a7r3_fl4"
+#define KMOD_PROBE_MARK     "a7r3_lut_probe: syms "
+#define KMOD_PROBE_OK       "verified 6/6 sites"
+#define KMOD_PROBE_BAD_1    "MISMATCH"
+#define KMOD_PROBE_BAD_2    "unreadable"
+
+#define KMOD_IMG_CAP        65536u
+#define KMOD_LOG_CAP        65536u
+#define KMOD_PROC_CAP       8192u
+
+#define SYS_SYSLOG          103L   /* ARM EABI */
+#define SYS_INIT_MODULE     128L
+#define SYS_DELETE_MODULE   129L
+#define SYSLOG_READ_ALL     3L
+
+static uint8_t g_kmod_img[KMOD_IMG_CAP] __attribute__((aligned(8)));
+static char g_kmod_log[KMOD_LOG_CAP];
+static char g_kmod_proc[KMOD_PROC_CAP];
+
+static unsigned kmod_str_len(const char *s)
+{
+    unsigned n = 0u;
+    while (s[n])
+        n++;
+    return n;
+}
+
+/* Index of the first occurrence of needle in hay[from..hay_len), or -1. */
+static int kmod_find_from(const char *hay, unsigned hay_len, const char *needle, unsigned from)
+{
+    unsigned nl = kmod_str_len(needle);
+    unsigned i;
+
+    if (nl == 0u || hay_len < nl)
+        return -1;
+    for (i = from; i + nl <= hay_len; i++) {
+        unsigned j = 0u;
+        while (j < nl && hay[i + j] == needle[j])
+            j++;
+        if (j == nl)
+            return (int)i;
+    }
+    return -1;
+}
+
+/* Index of the last occurrence of needle in hay, or -1. */
+static int kmod_rfind(const char *hay, unsigned hay_len, const char *needle)
+{
+    int last = -1;
+    int at = kmod_find_from(hay, hay_len, needle, 0u);
+
+    while (at >= 0) {
+        last = at;
+        at = kmod_find_from(hay, hay_len, needle, (unsigned)at + 1u);
+    }
+    return last;
+}
+
+/* True when /proc/modules has a line that starts with "<name> ". */
+static int kmod_proc_has(const char *name)
+{
+    unsigned n = 0u;
+    unsigned nl = kmod_str_len(name);
+    int fd;
+    unsigned i;
+
+    fd = a7r3_open("/proc/modules", A7R3_O_RDONLY, 0);
+    if (fd < 0)
+        return 0;
+    while (n < KMOD_PROC_CAP) {
+        long r = a7r3_read(fd, g_kmod_proc + n, (size_t)(KMOD_PROC_CAP - n));
+        if (r <= 0)
+            break;
+        n += (unsigned)r;
+    }
+    a7r3_close(fd);
+
+    for (i = 0u; i + nl + 1u <= n; i++) {
+        unsigned j = 0u;
+        if (i != 0u && g_kmod_proc[i - 1u] != '\n')
+            continue;
+        while (j < nl && g_kmod_proc[i + j] == name[j])
+            j++;
+        if (j == nl && g_kmod_proc[i + nl] == ' ')
+            return 1;
+    }
+    return 0;
+}
+
+/* ARM32 little-endian ET_REL image, the only kind a7r3_fl4.ko and the probe are. */
+static int kmod_elf_ok(const uint8_t *img, unsigned n)
+{
+    if (n < 52u)
+        return 0;
+    if (img[0] != 0x7fu || img[1] != 'E' || img[2] != 'L' || img[3] != 'F')
+        return 0;
+    if (img[4] != 1u || img[5] != 1u)      /* ELFCLASS32, ELFDATA2LSB */
+        return 0;
+    if (img[16] != 1u || img[17] != 0u)    /* e_type = ET_REL */
+        return 0;
+    if (img[18] != 40u || img[19] != 0u)   /* e_machine = EM_ARM */
+        return 0;
+    return 1;
+}
+
+static long kmod_init(const uint8_t *img, unsigned n)
+{
+    return a7r3_sys4(SYS_INIT_MODULE, (long)(uintptr_t)img, (long)n,
+                     (long)(uintptr_t)"", 0, 0, 0);
+}
+
+static long kmod_delete(const char *name)
+{
+    return a7r3_sys4(SYS_DELETE_MODULE, (long)(uintptr_t)name, 0, 0, 0, 0, 0);
+}
+
+/* Read the whole kernel ring buffer; returns the byte count. */
+static unsigned kmod_read_log(void)
+{
+    long r = a7r3_sys4(SYS_SYSLOG, SYSLOG_READ_ALL, (long)(uintptr_t)g_kmod_log,
+                       (long)KMOD_LOG_CAP, 0, 0, 0);
+    if (r <= 0)
+        return 0u;
+    if ((unsigned long)r >= KMOD_LOG_CAP)
+        return KMOD_LOG_CAP - 1u;
+    return (unsigned)r;
+}
+
+/* Gate on the latest probe run only: the text from its "syms" line onward must say 6/6 and nothing bad. */
+static int kmod_probe_gate_ok(const char *log, unsigned n)
+{
+    int start = kmod_rfind(log, n, KMOD_PROBE_MARK);
+    const char *tail;
+    unsigned tn;
+
+    if (start < 0)
+        return 0;
+    tail = log + start;
+    tn = n - (unsigned)start;
+    if (kmod_find_from(tail, tn, KMOD_PROBE_BAD_1, 0u) >= 0)
+        return 0;
+    if (kmod_find_from(tail, tn, KMOD_PROBE_BAD_2, 0u) >= 0)
+        return 0;
+    return kmod_find_from(tail, tn, KMOD_PROBE_OK, 0u) >= 0;
+}
+
+int a7r3_kmod_ensure_fl4(void)
+{
+    int n;
+    long rc;
+    unsigned ln;
+
+    if (kmod_proc_has(KMOD_FL4_NAME)) {
+        a7r3_log_str("SDK_KMOD=ALREADY\n");
+        return 1;
+    }
+
+    n = a7r3_shutter_sfx_read_sd_file(KMOD_SD_PROBE_PATH, g_kmod_img, KMOD_IMG_CAP);
+    if (n <= 0 || !kmod_elf_ok(g_kmod_img, (unsigned)n)) {
+        a7r3_log_str("SDK_KMOD=NO_PROBE\n");
+        return 0;
+    }
+
+    if (kmod_proc_has(KMOD_PROBE_NAME))
+        (void)kmod_delete(KMOD_PROBE_NAME);
+    rc = kmod_init(g_kmod_img, (unsigned)n);
+    if (rc != 0) {
+        a7r3_log_hex("SDK_KMOD_PROBE_RC=", (unsigned long)(-rc));
+        return 0;
+    }
+    ln = kmod_read_log();
+    (void)kmod_delete(KMOD_PROBE_NAME);
+    if (!kmod_probe_gate_ok(g_kmod_log, ln)) {
+        a7r3_log_str("SDK_KMOD=PROBE_FAIL\n");
+        return 0;
+    }
+    a7r3_log_str("SDK_KMOD=PROBE_OK\n");
+
+    n = a7r3_shutter_sfx_read_sd_file(KMOD_SD_FL4_PATH, g_kmod_img, KMOD_IMG_CAP);
+    if (n <= 0 || !kmod_elf_ok(g_kmod_img, (unsigned)n)) {
+        a7r3_log_str("SDK_KMOD=NO_FL4\n");
+        return 0;
+    }
+    rc = kmod_init(g_kmod_img, (unsigned)n);
+    if (rc != 0) {
+        a7r3_log_hex("SDK_KMOD_FL4_RC=", (unsigned long)(-rc));
+        return 0;
+    }
+    if (!kmod_proc_has(KMOD_FL4_NAME)) {
+        a7r3_log_str("SDK_KMOD=FL4_MISSING\n");
+        return 0;
+    }
+    a7r3_log_str("SDK_KMOD=FL4_OK\n");
+    return 1;
+}
