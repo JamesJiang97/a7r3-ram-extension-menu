@@ -1,0 +1,428 @@
+--- a/src/core/a7r3_fb.c
++++ b/src/core/a7r3_fb.c
+@@ -762,13 +762,143 @@
+     a7r3_dsb();
+ }
+ 
++/* ---- transient status box (plugin feedback) ----
++ * Solid box painted on flipA, flipB and render after each GPU present while active. The native
++ * pixels under it are saved on the first paint and written back on expiry. The paint runs only in
++ * the present ioctl hook (UI thread); a7r3_fb_toast_show() may come from any thread. */
++#define TOAST_W        256u
++#define TOAST_H        48u
++#define TOAST_X        ((A7R3_FB_W - TOAST_W) / 2u)
++#define TOAST_Y        ((A7R3_FB_H - TOAST_H) / 2u)
++#define TOAST_TXT_MAX  24u
++#define TOAST_DEFAULT_MS 2000u
++
++static volatile int g_toast_req;                /* set by show(), cleared by the UI thread */
++static volatile unsigned g_toast_req_ms;
++static char g_toast_req_txt[TOAST_TXT_MAX];
++static int g_toast_on;                          /* UI thread only from here on */
++static int g_toast_painted;
++static unsigned g_toast_until;
++static char g_toast_txt[TOAST_TXT_MAX];
++static uint16_t g_toast_under[TOAST_W * TOAST_H];        /* native pixels, TOAST_W stride */
++static uint16_t g_toast_stage[A7R3_FB_W * TOAST_H];      /* a7r3_draw_* layout: 640 stride, absolute x, local y */
++
++void a7r3_fb_toast_show(const char *text, unsigned ms)
++{
++    unsigned i = 0u;
++
++    if (!text)
++        return;
++    while (text[i] && i + 1u < TOAST_TXT_MAX) {
++        g_toast_req_txt[i] = text[i];
++        i++;
++    }
++    g_toast_req_txt[i] = '\0';
++    g_toast_req_ms = ms ? ms : TOAST_DEFAULT_MS;
++    a7r3_dsb();
++    g_toast_req = 1;
++    a7r3_dsb();
++}
++
++static int toast_pending(void)
++{
++    return g_toast_req || g_toast_on;
++}
++
++/* Write a TOAST_W x TOAST_H box (src points at its top-left pixel, row stride in uint16) to the
++ * three display surfaces at the fixed screen position. */
++static void toast_write_box(const uint16_t *src, unsigned stride)
++{
++    unsigned x, y;
++
++    for (y = 0u; y < TOAST_H; y++) {
++        const uint16_t *srow = src + y * stride;
++        unsigned sy = TOAST_Y + y;
++        for (x = 0u; x < TOAST_W; x++) {
++            uint16_t px = srow[x];
++            unsigned sx = TOAST_X + x;
++            g_flip_va[sy * A7R3_FB_W + sx] = px;
++            g_flip_vb[sy * A7R3_FB_W + sx] = px;
++            g_ren_va[a7r3_morton_index(sx, sy)] = px;
++        }
++    }
++    a7r3_dsb();
++}
++
++static void toast_restore(void)
++{
++    if (g_toast_painted)
++        toast_write_box(g_toast_under, TOAST_W);
++    g_toast_painted = 0;
++    g_toast_on = 0;
++}
++
++/* Draw the box into the staging buffer. Coordinates are absolute x with local y, as the a7r3_draw_*
++ * helpers expect (they clip to 640x480 and index rows with a 640 stride). */
++static void toast_paint_stage(void)
++{
++    static const uint16_t bg = A7R3_RGBA4444(1, 1, 2, 0xf);
++    static const uint16_t edge = A7R3_RGBA4444(0xf, 0xb, 0x2, 0xf);
++    static const uint16_t fg = A7R3_RGBA4444(0xf, 0xf, 0xf, 0xf);
++    unsigned n = 0u;
++    int tx, ty;
++
++    a7r3_draw_fill_rect(g_toast_stage, (int)TOAST_X, 0, (int)TOAST_W, (int)TOAST_H, bg);
++    a7r3_draw_stroke_rect(g_toast_stage, (int)TOAST_X, 0, (int)TOAST_W, (int)TOAST_H, 2, edge);
++    while (g_toast_txt[n])
++        n++;
++    tx = (int)TOAST_X + ((int)TOAST_W - (int)(n * 12u)) / 2;   /* 5x7 glyphs at scale 2: 12 px per char */
++    ty = ((int)TOAST_H - 14) / 2;
++    a7r3_draw_text_ascii(g_toast_stage, tx, ty, g_toast_txt, fg, 2);
++}
++
++/* Called from the present ioctl hook only. */
++static void toast_tick(void)
++{
++    unsigned now, y, x;
++
++    if (g_toast_req) {
++        unsigned i;
++
++        if (g_toast_on)
++            toast_restore();
++        for (i = 0u; i < TOAST_TXT_MAX; i++) {
++            g_toast_txt[i] = g_toast_req_txt[i];
++            if (!g_toast_txt[i])
++                break;
++        }
++        g_toast_on = 1;
++        g_toast_painted = 0;
++        g_toast_until = a7r3_now_ms() + g_toast_req_ms;
++        g_toast_req = 0;
++        a7r3_dsb();
++    }
++    if (!g_toast_on)
++        return;
++
++    now = a7r3_now_ms();
++    if ((int)(now - g_toast_until) >= 0) {
++        toast_restore();
++        return;
++    }
++    if (!g_toast_painted) {
++        for (y = 0u; y < TOAST_H; y++)
++            for (x = 0u; x < TOAST_W; x++)
++                g_toast_under[y * TOAST_W + x] =
++                    g_flip_va[(TOAST_Y + y) * A7R3_FB_W + TOAST_X + x];
++        toast_paint_stage();
++        g_toast_painted = 1;
++    }
++    toast_write_box(g_toast_stage + TOAST_X, A7R3_FB_W);
++}
++
+ static int ioctl_hook_fn(int fd, unsigned long req, unsigned long arg)
+ {
+     int rc;
+     int guard = (g_guard_active && g_pack_ready);
+     int pb_box = (!g_guard_active && g_pb_box_active);
+ 
+-    if (!g_fb_ok || (req & 0xff00u) != 0x8200u || (!guard && !pb_box))
++    if (!g_fb_ok || (req & 0xff00u) != 0x8200u || (!guard && !pb_box && !toast_pending()))
+         return g_orig_ioctl(fd, req, arg);
+ 
+     g_ioh_calls++;
+@@ -776,6 +906,8 @@
+     if (guard && req == 0xc0048211UL)
+         g_ioh_repairs += repair_surface_bands(g_ren_va, g_pack_morton);
+     rc = g_orig_ioctl(fd, req, arg);
++    if ((req == 0xc0048211UL || req == 0xc0048212UL) && toast_pending())
++        toast_tick();
+     if (req == 0xc0048211UL || req == 0xc0048212UL) {
+         if (guard && g_guard_active) {
+             g_ioh_repairs += repair_surface_bands(g_flip_va, g_pack_linear);
+--- a/src/core/a7r3_fb.h
++++ b/src/core/a7r3_fb.h
+@@ -76,4 +76,9 @@
+ int  a7r3_fb_pb_box_is_suppressed(void);
+ int  a7r3_fb_pb_box_is_active(void);
+ 
++/* Transient status box in the middle of the screen (plugin feedback, ASCII text only: 5x7 font).
++ * Safe to call from any thread. The box is painted after each GPU present for `ms` milliseconds;
++ * the native pixels under it are restored when it expires. Needs the present ioctl hook installed. */
++void a7r3_fb_toast_show(const char *text, unsigned ms);
++
+ #endif /* A7R3_FB_HEADER_H */
+--- a/src/entries/demo_native_tab7.c
++++ b/src/entries/demo_native_tab7.c
+@@ -41,16 +41,22 @@
+     a7r3_input_install();
+     a7r3_input_set_swallow(0, 0);
+ 
+-    a7r3_dual_hud_install();
+     a7r3_pb_focus_install();
++    /* SFX first: it resolves the fsys/SD read symbols the histogram payload falls back to. */
+     a7r3_shutter_sfx_install();
++    a7r3_dual_hud_install();
+     a7r3_shutter_sfx_refresh_state();
+     a7r3_menu_touch_install();
+     a7r3_gesture_install();
+     a7r3_frame_mask_install();
+ 
+-    if (a7r3_native_tab7_install() != 0)
++    if (a7r3_native_tab7_install() != 0) {
+         a7r3_log_str("SDK_TAB7_INSTALL_ERR\n");
++    } else {
++        /* Success feedback for the EXEC-triggered load: the add-on is installed and the menu hooks are live. */
++        a7r3_fb_toast_show("EXT LOADED", 2500u);
++        a7r3_log_str("SDK_TOAST_SHOWN\n");
++    }
+ 
+     for (;;) {
+         unsigned now;
+--- a/src/modules/a7r3_dual_hud.c
++++ b/src/modules/a7r3_dual_hud.c
+@@ -1,10 +1,14 @@
+ #include "a7r3_dual_hud.h"
+ #include "a7r3_pb_focus.h"
+ #include "a7r3_sys.h"
++#include "a7r3_shutter_sfx.h"
+ 
+ #define DUAL_HUD_BIN_PATH       "/tmp_bt/dual_hud_payload.bin"
+ #define DUAL_HUD_BIN_MAGIC      0x44554844u /* "DHUD" little-endian */
+ #define DUAL_HUD_PAYLOAD_LEN    2380u
++#define DUAL_HUD_BIN_TOTAL_LEN  (12u + DUAL_HUD_PAYLOAD_LEN)
++/* SD fallback when /tmp_bt has no payload: <drive>:\A7R3EXT\DUALHUD.BIN (same 2392-byte image). */
++#define DUAL_HUD_SD_REL_PATH    "A7R3EXT\\DUALHUD.BIN"
+ 
+ /* Verified A7R3 v3.10 libObj.so & viewUnified2.so GOT / vtable offsets */
+ #define LIBOBJ_GET_RESID_GOT    0x0121a5c0UL
+@@ -35,7 +39,8 @@
+     void *orig_w0;
+ };
+ 
+-/* Populated once at install time from /tmp_bt/dual_hud_payload.bin (zero runtime I/O). */
++/* Populated once at install time from /tmp_bt/dual_hud_payload.bin, or else from the SD card
++ * (A7R3EXT\DUALHUD.BIN). Zero runtime I/O. */
+ static struct {
+     uint32_t tag; /* Bit 31 clear (0x00000000u) -> inline RecordPtr data at +4 */
+     uint8_t payload[DUAL_HUD_PAYLOAD_LEN];
+@@ -99,35 +104,72 @@
+     return 0;
+ }
+ 
+-static int dual_load_runtime_payload(void)
++static uint8_t g_dual_bin_buf[DUAL_HUD_BIN_TOTAL_LEN + 1u] __attribute__((aligned(4)));
++
++static uint32_t dual_le32(const uint8_t *p)
++{
++    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
++           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++}
++
++/* Read a complete runtime image from /tmp_bt: exactly DUAL_HUD_BIN_TOTAL_LEN bytes, nothing after. */
++static int dual_read_tmp_bin(uint8_t *buf, unsigned cap)
+ {
+-    uint32_t hdr[3];
+     uint8_t extra = 0u;
+     int fd;
+ 
+-    g_dual_level_rec.tag = 0u;
++    if (cap < DUAL_HUD_BIN_TOTAL_LEN)
++        return -1;
+     fd = a7r3_open(DUAL_HUD_BIN_PATH, A7R3_O_RDONLY, 0);
+     if (fd < 0)
+-        return 0;
+-
+-    if (dual_read_exact(fd, (uint8_t *)hdr, sizeof(hdr)) != 0 ||
+-        hdr[0] != DUAL_HUD_BIN_MAGIC ||
+-        hdr[1] != DUAL_HUD_PAYLOAD_LEN ||
+-        dual_read_exact(fd, g_dual_level_rec.payload, DUAL_HUD_PAYLOAD_LEN) != 0 ||
++        return -1;
++    if (dual_read_exact(fd, buf, DUAL_HUD_BIN_TOTAL_LEN) != 0 ||
+         a7r3_read(fd, &extra, 1u) != 0) {
+         a7r3_close(fd);
+-        return 0;
++        return -1;
+     }
+     a7r3_close(fd);
++    return 0;
++}
++
++/* Check magic, length and FNV-1a checksum of a candidate image; only then copy its payload in. */
++static int dual_accept_bin(const uint8_t *img)
++{
++    unsigned i;
+ 
+-    if (dual_fnv1a32(g_dual_level_rec.payload, DUAL_HUD_PAYLOAD_LEN) != hdr[2])
++    if (dual_le32(img) != DUAL_HUD_BIN_MAGIC ||
++        dual_le32(img + 4u) != DUAL_HUD_PAYLOAD_LEN ||
++        dual_fnv1a32(img + 12u, DUAL_HUD_PAYLOAD_LEN) != dual_le32(img + 8u))
+         return 0;
+ 
++    for (i = 0u; i < DUAL_HUD_PAYLOAD_LEN; i++)
++        g_dual_level_rec.payload[i] = img[12u + i];
+     g_dual_level_rec.tag = 0x00000000u;
+     a7r3_dsb();
+     return 1;
+ }
+ 
++/* Source order: /tmp_bt (deploy_ram.py upload), then the SD card. Runs once, at install. */
++static int dual_load_runtime_payload(void)
++{
++    uint8_t *img = g_dual_bin_buf;
++    int n;
++
++    g_dual_level_rec.tag = 0u;
++    if (dual_read_tmp_bin(img, (unsigned)sizeof(g_dual_bin_buf)) == 0 && dual_accept_bin(img)) {
++        a7r3_log_str("SDK_DUAL_PAYLOAD=TMP\n");
++        return 1;
++    }
++
++    n = a7r3_shutter_sfx_read_sd_file(DUAL_HUD_SD_REL_PATH, img, (unsigned)sizeof(g_dual_bin_buf));
++    if (n == (int)DUAL_HUD_BIN_TOTAL_LEN && dual_accept_bin(img)) {
++        a7r3_log_str("SDK_DUAL_PAYLOAD=SD\n");
++        return 1;
++    }
++    a7r3_log_str("SDK_DUAL_PAYLOAD=NONE\n");
++    return 0;
++}
++
+ __attribute__((noinline))
+ static unsigned dual_get_res_id_hook(void *rec_ptr)
+ {
+--- a/src/modules/a7r3_shutter_sfx.c
++++ b/src/modules/a7r3_shutter_sfx.c
+@@ -1317,6 +1317,98 @@
+     return NULL;
+ }
+ 
++/* Read a whole file from the first mounted SD card that has it (mmc devices only; never the
++ * internal nflash). rel_path is relative to the drive root, e.g. "A7R3EXT\\DUALHUD.BIN".
++ * Returns the byte count (> 0) or -1. Needs a7r3_shutter_sfx_install() to have resolved the fsys symbols. */
++static int sfx_read_sd_file_on_drive(char drive, const char *rel_path, uint8_t *buf, unsigned cap)
++{
++    void *drv = NULL;
++    int mutex_id = 0;
++    uint8_t fs_type = 0;
++    const char *dev_name;
++    char path[64];
++    unsigned total = 0;
++
++    if (acquire_drive(drive, &drv, &mutex_id, &fs_type) != 0)
++        return -1;
++
++    dev_name = (const char *)drv + 0x954;
++    if (!a7r3_pm_readable(dev_name, 8u) || !a7r3_bytes_eq(dev_name, "/dev/mmc", 8u)) {
++        g_fsys_unlock_dev(mutex_id);
++        return -1;
++    }
++
++    if (fs_type != 0x10u) {
++        char pf = *((const char *)drv + 0x0a);
++        void *ctx = *(void *const *)((const uint8_t *)drv + 0x250);
++        void *fp;
++
++        if (pf < 'A' || pf > 'Z')
++            pf = drive;
++        if (!g_fsys_set_ctx || !g_pf2_fopen || !g_pf2_fread || !g_pf2_fclose) {
++            g_fsys_unlock_dev(mutex_id);
++            return -1;
++        }
++        path[0] = pf;
++        path[1] = ':';
++        path[2] = '\\';
++        str_copy_cap(path + 3, rel_path, sizeof(path) - 3u);
++        g_fsys_set_ctx(ctx);
++        fp = g_pf2_fopen(path, "r");
++        if (fp) {
++            while (total < cap) {
++                uint32_t got = g_pf2_fread(buf + total, 1u, cap - total, fp);
++                if (got == 0u)
++                    break;
++                total += got;
++            }
++            g_pf2_fclose(fp);
++        }
++    } else if (g_tntfs_fopen && g_tntfs_fread && g_tntfs_fclose) {
++        void *fp;
++
++        path[0] = drive;
++        path[1] = ':';
++        path[2] = '\\';
++        str_copy_cap(path + 3, rel_path, sizeof(path) - 3u);
++        fp = g_tntfs_fopen(path, "rb");
++        if (fp) {
++            while (total < cap) {
++                int got = g_tntfs_fread(fp, buf + total, (int)(cap - total));
++                if (got <= 0)
++                    break;
++                total += (unsigned)got;
++            }
++            g_tntfs_fclose(fp);
++        }
++    }
++    g_fsys_unlock_dev(mutex_id);
++    return total > 0u ? (int)total : -1;
++}
++
++int a7r3_shutter_sfx_read_sd_file(const char *rel_path, uint8_t *buf, unsigned cap)
++{
++    unsigned drives;
++    int i;
++
++    if (!rel_path || !buf || cap == 0u || !g_fsys_mount_drives)
++        return -1;
++    if (!g_fsys_get_drv || !g_fsys_get_mutex || !g_fsys_unlock_dev || !g_fsys_set_ctx)
++        return -1;
++
++    drives = g_fsys_mount_drives();
++    for (i = 0; i < 26; i++) {
++        int n;
++
++        if (!(drives & (1u << (unsigned)i)))
++            continue;
++        n = sfx_read_sd_file_on_drive((char)('A' + i), rel_path, buf, cap);
++        if (n > 0)
++            return n;
++    }
++    return -1;
++}
++
+ int a7r3_shutter_sfx_install(void)
+ {
+     volatile unsigned long *slot;
+--- a/src/modules/a7r3_shutter_sfx.h
++++ b/src/modules/a7r3_shutter_sfx.h
+@@ -1,6 +1,8 @@
+ #ifndef A7R3_SHUTTER_SFX_H
+ #define A7R3_SHUTTER_SFX_H
+ 
++#include <stdint.h>
++
+ #define A7R3_SFX_BUILTIN_CNT  1
+ #define A7R3_SFX_MAX_SD_FILES 16
+ #define A7R3_SFX_MAX_TOTAL    (A7R3_SFX_BUILTIN_CNT + A7R3_SFX_MAX_SD_FILES)
+@@ -11,6 +13,9 @@
+ #define A7R3_SFX_MODE_BOTH    3
+ 
+ int  a7r3_shutter_sfx_install(void);
++/* Whole-file read from the first mounted SD card (mmc only) that holds rel_path, e.g. "A7R3EXT\\DUALHUD.BIN".
++ * Returns the byte count (> 0, at most cap) or -1. Valid only after a7r3_shutter_sfx_install(). */
++int  a7r3_shutter_sfx_read_sd_file(const char *rel_path, uint8_t *buf, unsigned cap);
+ void a7r3_shutter_sfx_uninstall(void);
+ 
+ void a7r3_shutter_sfx_set_mode(int mode);
