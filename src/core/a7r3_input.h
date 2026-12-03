@@ -9,6 +9,8 @@
 #define A7R3_KEY_ENTER 0x1acu
 #define A7R3_KEY_MENU  0x1abu
 #define A7R3_KEY_FN    0x7095u
+#define A7R3_KEY_TELE  0x01f5u /* KEY_TACT_TELE -> 0x15010222 -> 0x150a0532 (enter enlarge / zoom in) */
+#define A7R3_KEY_WIDE  0x01f3u /* KEY_TACT_WIDE -> 0x15010232 -> 0x150a0542 (zoom out / exit at min) */
 
 /* Non-dismissing display / EVF / LCD-tilt events on QID_INPUT_MAIN */
 #define A7R3_KEY_EYE_CONTACT  0x708bu /* KEY_OTHER_EYE_CONTACT (EVF eye sensor) */
@@ -76,9 +78,10 @@ int  a7r3_input_poll_touch_tap(int *out_x, int *out_y);
 
 /* Full touch stream (down/move/up) with timestamps for gesture recognition. */
 struct a7r3_gesture_raw {
-    int x, y;        /* calibrated 0..639, 0..479 */
-    int phase;       /* 1=down, 2=move, 0=up */
-    unsigned ms;     /* a7r3_now_ms() at capture */
+    int x, y;          /* calibrated 0..639, 0..479 */
+    int phase;         /* 1=down, 2=move, 0=up/cancel */
+    unsigned char fid; /* finger id from w[3] & 0x0Fu */
+    unsigned ms;       /* a7r3_now_ms() at capture */
 };
 void a7r3_input_set_gesture_watch(int enable);
 int  a7r3_input_poll_gesture_raw(struct a7r3_gesture_raw *out);

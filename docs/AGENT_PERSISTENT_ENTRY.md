@@ -33,16 +33,15 @@
 tools/build_entry_artifacts.sh preload
 # 期望 sha256 01bf55fd1c7b908fd4a2a20d7f7e6fabfb46a7cd05a772093e17e1b956f40560
 
-# PLUGIN.SO（SD 卡插件）：origin/main + tools/patches/camera_plugin_on_origin_main.patch
+# PLUGIN.SO（SD 卡插件）：直接从本分支的 src/ 编译（已合并 origin/main，含 LUT、gesture、frame mask）
 A7R3_FW_LIB_DIR=/path/to/firmware/lib tools/build_entry_artifacts.sh plugin
-# 期望 sha256 8a2a3519acc3e50db13d972ee6a599b6cb1a6f2e1426851aec6aa2235a1dba41
+# 本地构建 sha256 cdbcb0369599b72869f5cd47cc49d93a04da6b40ae51e084526c7917b5f91734（编译结果可复现）
 ```
 
-- 两个命令都会校验 sha256，不一致即失败。
-- `plugin` 需要 `origin/main` 可用（`git fetch` 之后），以及含 `libc-2.11.2.so`、`libdl-2.11.2.so`、`libpthread-2.11.2.so` 的固件 `/lib` 目录。
+- `preload` 会校验 sha256，不一致即失败。`plugin` 只打印 sha，需要与上面的值比对。
+- `plugin` 需要含 `libc-2.11.2.so`、`libdl-2.11.2.so`、`libpthread-2.11.2.so` 的固件 `/lib` 目录。
 - 直方图 payload 由 `tools/gen_dual_hud_payload.py --uxc <viewStlrec.uxc>` 生成，输出应为 sha `9f3218d5…`。该工具会校验 uxc 的 SHA-256，不匹配 v3.10 原厂文件时拒绝生成，不能绕过。
-
-**分支基线注意**：本分支的工作树基于 `9a36cae`，比 `origin/main` 旧 6 个提交。相机上当前的插件是「origin/main + 补丁」构建出来的，因此必须用上面的 `plugin` 命令构建，不能直接从本分支的源码树编译（会缺失 gesture、frame mask 等功能）。
+- 相机 SD 卡上目前仍是旧版插件（sha `8a2a3519…`，基于 origin/main 之前的代码，不含 LUT）。要用新功能，需要用上面的新构建替换 `A7R3EXT\PLUGIN.SO`。
 
 ## 3. 在 nflasha10 固化入口（分阶段，每阶段需单独批准）
 

@@ -912,15 +912,17 @@ static int ioctl_hook_fn(int fd, unsigned long req, unsigned long arg)
         if (guard && g_guard_active) {
             g_ioh_repairs += repair_surface_bands(g_flip_va, g_pack_linear);
             g_ioh_repairs += repair_surface_bands(g_flip_vb, g_pack_linear);
-        } else if (!g_guard_active && g_pb_box_active && !g_pb_updating &&
-                   a7r3_pb_focus_allow_stamp()) {
-            g_pb_in_ioctl = 1;
-            a7r3_dsb();
-            if (!g_guard_active && g_pb_box_active && !g_pb_updating &&
-                a7r3_pb_focus_allow_stamp())
-                a7r3_fb_pb_box_native_draw();
-            g_pb_in_ioctl = 0;
-            a7r3_dsb();
+        } else if (!g_guard_active) {
+            if (g_pb_box_active && !g_pb_updating &&
+                a7r3_pb_focus_allow_stamp()) {
+                g_pb_in_ioctl = 1;
+                a7r3_dsb();
+                if (!g_guard_active && g_pb_box_active && !g_pb_updating &&
+                    a7r3_pb_focus_allow_stamp())
+                    a7r3_fb_pb_box_native_draw();
+                g_pb_in_ioctl = 0;
+                a7r3_dsb();
+            }
         }
     }
     return rc;

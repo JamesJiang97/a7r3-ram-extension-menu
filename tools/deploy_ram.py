@@ -161,6 +161,20 @@ def validate_arm32_shared_elf(so_path: Path) -> bytes:
     return data
 
 
+def validate_arm32_kmod_elf(ko_path: Path) -> bytes:
+    if not ko_path.is_file():
+        raise FileNotFoundError(f"找不到内核模块: {ko_path}")
+    data = ko_path.read_bytes()
+    if len(data) < 52 or data[:4] != b"\x7fELF":
+        raise ValueError(f"内核模块不是有效 ELF: {ko_path}")
+    if data[4] != 1 or data[5] != 1:
+        raise ValueError(f"非 ELF32 LE 内核模块: {ko_path}")
+    e_type, e_machine = struct.unpack_from("<HH", data, 16)
+    if e_type != 1 or e_machine != 40:
+        raise ValueError(f"期望 ARM32 ET_REL (.ko)，实际 e_type={e_type}, e_machine={e_machine}")
+    return data
+
+
 def check_camera_model(dev, force: bool = False) -> None:
     require_usb_runtime()
     cam = SonySenserCamera(dev)
@@ -461,7 +475,7 @@ def parse_map_rx_base(maps_text: str, suffix: str) -> int | None:
     return None
 
 
-def get_verified_im_pid(sh, force: bool = False, require_pid_158: bool = True) -> int:
+def get_verified_im_pid(sh, force: bool = False) -> int:
     raw = sh("/bin/busybox pidof im.elf").strip()
     tokens = [tok for tok in raw.split() if tok.isdigit()]
     if len(tokens) != 1:
@@ -472,9 +486,14 @@ def get_verified_im_pid(sh, force: bool = False, require_pid_158: bool = True) -
     comm = sh(f"/bin/busybox cat /proc/{pid}/comm 2>/dev/null || true").strip()
     if comm != "im.elf":
         raise RuntimeError(f"/proc/{pid}/comm 校验失败: 期望 'im.elf'，实际 {comm!r}")
-    if pid != 158 and not force and require_pid_158:
-        raise RuntimeError(
-            f"非预期的 im.elf PID={pid} (A7R3 v3.10 常规启动应为 158)，如需跳过请传 --force"
+    if not (10 <= pid <= 2000) and not force:
+        raise RuntimeError(f"非预期的 im.elf PID={pid}，如需跳过请传 --force")
+    exe = sh(f"/bin/busybox readlink /proc/{pid}/exe 2>/dev/null || true").strip()
+    if exe and not exe.endswith("/im.elf") and not force:
+        raise RuntimeError(f"/proc/{pid}/exe 校验失败: {exe!r}，如需跳过请传 --force")
+    if pid != 158:
+        print(
+            f"[*] 检测到 im.elf PID={pid}（常规启动通常为 158，关闭蓝牙/飞行模式等会导致 PID 偏移，已通过 comm/exe 校验）"
         )
     return pid
 
@@ -572,7 +591,101 @@ def _ensure_dual_hud_runtime_bin(backend, sh) -> None:
     upload_tmpbt(backend, sh, CAMERA_BIN_PATH, bin_bytes)
 
 
-def cmd_deploy(backend, sh, so_path: Path, open_now: bool, force: bool = False) -> int:
+def _run_insmod(sh, remote_ko: str, mod_name: str) -> str:
+    cmd = (
+        "INSMOD=/sbin/insmod; [ -x \"$INSMOD\" ] || INSMOD=insmod; "
+        f"$INSMOD {remote_ko} 2>&1; echo INSMOD_RC_$?; "
+        f"/bin/busybox grep -q '^{mod_name} ' /proc/modules && echo MOD_OK || echo MOD_NO"
+    )
+    out = sh(cmd, timeout=20)
+    if "INSMOD_RC_0" not in out or "MOD_OK" not in out:
+        raise RuntimeError(f"insmod {remote_ko} 失败:\n{out}")
+    return out
+
+
+def cmd_probe_lut(backend, sh, probe_ko: Path) -> int:
+    ko_bytes = validate_arm32_kmod_elf(probe_ko)
+    sh("echo -n 'keepalive' > /sys/power/wake_lock 2>/dev/null || true")
+    check_tmpbt_space(sh, len(ko_bytes) + 4096)
+    mods = sh("/bin/busybox cat /proc/modules 2>/dev/null || true")
+    if "a7r3_lut_probe " in mods:
+        sh("/sbin/rmmod a7r3_lut_probe 2>/dev/null || rmmod a7r3_lut_probe 2>/dev/null || true")
+    remote_ko = "/tmp_bt/a7r3_lut_probe.ko"
+    upload_tmpbt(backend, sh, remote_ko, ko_bytes)
+    _run_insmod(sh, remote_ko, "a7r3_lut_probe")
+    print(sh("/bin/busybox dmesg | /bin/busybox grep a7r3_lut_probe | /bin/busybox tail -n 20 || true"))
+    rm_out = sh(
+        "/sbin/rmmod a7r3_lut_probe 2>&1 || rmmod a7r3_lut_probe 2>&1; "
+        f"rm -f {remote_ko}; echo RMMOD_RC_$?"
+    )
+    print(rm_out)
+    return 0
+
+
+def ensure_fl4_kmod_loaded(backend, sh, lut_ko: Path, bundle_path: Path | None) -> None:
+    if bundle_path is not None:
+        if not bundle_path.is_file():
+            raise FileNotFoundError(f"找不到 LUT 包文件: {bundle_path}")
+        bdata = bundle_path.read_bytes()
+        if len(bdata) < 24 or len(bdata) > 40960 or bdata[:8] != b"ZVLOOK01":
+            raise ValueError(f"无效的 ZVLOOK01 LUT 包: {bundle_path}")
+        check_tmpbt_space(sh, len(bdata) + 4096)
+        upload_tmpbt(backend, sh, "/tmp_bt/a7r3_looks.bin", bdata)
+        print(f"[+] 已上传 /tmp_bt/a7r3_looks.bin ({len(bdata)} bytes)")
+
+    mods = sh("/bin/busybox cat /proc/modules 2>/dev/null || true")
+    if "a7r3_fl4 " in mods:
+        print("[*] a7r3_fl4 已在内核中加载，跳过重复 insmod")
+    else:
+        ko_bytes = validate_arm32_kmod_elf(lut_ko)
+        check_tmpbt_space(sh, len(ko_bytes) + 4096)
+        upload_tmpbt(backend, sh, "/tmp_bt/a7r3_fl4.ko", ko_bytes)
+        _run_insmod(sh, "/tmp_bt/a7r3_fl4.ko", "a7r3_fl4")
+        print(f"[+] insmod /tmp_bt/a7r3_fl4.ko 成功 ({len(ko_bytes)} bytes)")
+    print(sh("/bin/busybox dmesg | /bin/busybox grep a7r3_fl4 | /bin/busybox tail -n 10 || true"))
+
+
+def cmd_lut_stat(backend, sh) -> int:
+    mods = sh("/bin/busybox grep a7r3_ /proc/modules 2>/dev/null || echo '(no a7r3_* module loaded)'")
+    print(mods)
+    if "a7r3_fl4 " in mods:
+        from ram_loader import wrap_arm_elf
+
+        ping_code = struct.pack(
+            "<9I",
+            0xE3A00C7E,  # mov r0, #0x7e00
+            0xE3800059,  # orr r0, r0, #0x59  (A7R3_LUT_FD_STAT = 0x7E59)
+            0xE3A01000,  # mov r1, #0
+            0xE3A02000,  # mov r2, #0
+            0xE3A07004,  # mov r7, #4 (__NR_write)
+            0xEF000000,  # svc #0
+            0xE3A00000,  # mov r0, #0
+            0xE3A07001,  # mov r7, #1 (__NR_exit)
+            0xEF000000,  # svc #0
+        )
+        ping_elf = wrap_arm_elf(ping_code)
+        upload_tmpbt(backend, sh, "/tmp_bt/lut_stat_ping", ping_elf, executable=True)
+        sh("/tmp_bt/lut_stat_ping; /bin/busybox rm -f /tmp_bt/lut_stat_ping")
+    print(
+        sh(
+            "/bin/busybox dmesg | /bin/busybox grep -E 'a7r3_fl4|a7r3_lut' | "
+            "/bin/busybox tail -n 30 || true"
+        )
+    )
+    print(sh("/bin/busybox grep SDK_LUT /tmp_bt/addon.log 2>/dev/null | /bin/busybox tail -n 15 || true"))
+    return 0
+
+
+def cmd_deploy(
+    backend,
+    sh,
+    so_path: Path,
+    open_now: bool,
+    force: bool = False,
+    with_lut: bool = False,
+    lut_ko: Path | None = None,
+    lut_bundle: Path | None = None,
+) -> int:
     require_usb_runtime()
     from ram_loader.build_ram_tools import (
         build_dlopen_stub_bytes,
@@ -583,6 +696,10 @@ def cmd_deploy(backend, sh, so_path: Path, open_now: bool, force: bool = False) 
     so_bytes = validate_arm32_shared_elf(so_path)
 
     sh("echo -n 'keepalive' > /sys/power/wake_lock 2>/dev/null || true")
+    if with_lut:
+        if lut_ko is None:
+            lut_ko = SDK_DIR / "build" / "a7r3_fl4.ko"
+        ensure_fl4_kmod_loaded(backend, sh, lut_ko, lut_bundle)
     check_tmpbt_space(sh, len(so_bytes) + 4096)
 
     pid = get_verified_im_pid(sh, force=force)
@@ -672,10 +789,19 @@ def cmd_deploy(backend, sh, so_path: Path, open_now: bool, force: bool = False) 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("action", nargs="?", default="deploy", choices=("deploy", "open", "status", "quit"))
+    ap.add_argument(
+        "action",
+        nargs="?",
+        default="deploy",
+        choices=("deploy", "open", "status", "quit", "probe-lut", "lut-stat"),
+    )
     ap.add_argument("--so", type=Path, default=SDK_DIR / "build" / "demo_native_tab7_ram.so")
     ap.add_argument("--open", action="store_true", help="Open add-on card immediately after deploy")
     ap.add_argument("--force", action="store_true", help="Bypass PID/model/module safety checks")
+    ap.add_argument("--with-lut", action="store_true", help="insmod a7r3_fl4.ko in /tmp_bt before deploying .so")
+    ap.add_argument("--lut-ko", type=Path, default=SDK_DIR / "build" / "a7r3_fl4.ko")
+    ap.add_argument("--lut-bundle", type=Path, default=None, help="Optional ZVLOOK01 .bin bundle to upload to /tmp_bt/a7r3_looks.bin")
+    ap.add_argument("--probe-ko", type=Path, default=SDK_DIR / "build" / "a7r3_lut_probe.ko")
     args = ap.parse_args()
 
     require_usb_runtime()
@@ -685,6 +811,21 @@ def main() -> int:
         if not args.so.is_file() and args.so == default_build_so and prebuilt_so.is_file():
             args.so = prebuilt_so
         validate_arm32_shared_elf(args.so)
+        if args.with_lut:
+            default_lut_ko = SDK_DIR / "build" / "a7r3_fl4.ko"
+            prebuilt_lut_ko = SDK_DIR / "prebuilt" / "a7r3_fl4.ko"
+            if not args.lut_ko.is_file() and args.lut_ko == default_lut_ko and prebuilt_lut_ko.is_file():
+                args.lut_ko = prebuilt_lut_ko
+            validate_arm32_kmod_elf(args.lut_ko)
+            prebuilt_bundle = SDK_DIR / "prebuilt" / "default-18.bin"
+            if args.lut_bundle is None and prebuilt_bundle.is_file():
+                args.lut_bundle = prebuilt_bundle
+    elif args.action == "probe-lut":
+        default_probe_ko = SDK_DIR / "build" / "a7r3_lut_probe.ko"
+        prebuilt_probe_ko = SDK_DIR / "prebuilt" / "a7r3_lut_probe.ko"
+        if not args.probe_ko.is_file() and args.probe_ko == default_probe_ko and prebuilt_probe_ko.is_file():
+            args.probe_ko = prebuilt_probe_ko
+        validate_arm32_kmod_elf(args.probe_ko)
 
     with open_usb_drivers() as driver:
         dev = ensure_service_terminal(driver, force=args.force)
@@ -692,7 +833,20 @@ def main() -> int:
         sh = lambda cmd, timeout=15: shell_command(dev, cmd, timeout=timeout)
 
         if args.action == "deploy":
-            return cmd_deploy(backend, sh, args.so, args.open, force=args.force)
+            return cmd_deploy(
+                backend,
+                sh,
+                args.so,
+                args.open,
+                force=args.force,
+                with_lut=args.with_lut,
+                lut_ko=args.lut_ko,
+                lut_bundle=args.lut_bundle,
+            )
+        if args.action == "probe-lut":
+            return cmd_probe_lut(backend, sh, args.probe_ko)
+        if args.action == "lut-stat":
+            return cmd_lut_stat(backend, sh)
         if args.action == "open":
             sh(": > /tmp_bt/addon_open")
             time.sleep(0.3)

@@ -29,12 +29,14 @@ from deploy_ram import (  # noqa: E402
     SenserPlatformBackend,
     SonySenserCamera,
     cmd_deploy,
+    cmd_lut_stat,
     ensure_service_terminal,
     get_verified_im_pid,
     open_usb_drivers,
     read_camera_file_verified,
     require_usb_runtime,
     shell_command,
+    validate_arm32_kmod_elf,
     validate_arm32_shared_elf,
 )
 from build_addon import resolve_fw_lib_dir, resolve_llvm_bin, tool_exe  # noqa: E402
@@ -49,6 +51,9 @@ from win_usb_driver import (  # noqa: E402
 
 DEFAULT_SO = SDK_DIR / "build" / "demo_native_tab7_ram.so"
 PREBUILT_SO = SDK_DIR / "prebuilt" / "demo_native_tab7_ram.so"
+DEFAULT_LUT_KO = SDK_DIR / "build" / "a7r3_fl4.ko"
+PREBUILT_LUT_KO = SDK_DIR / "prebuilt" / "a7r3_fl4.ko"
+PREBUILT_LUT_BUNDLE = SDK_DIR / "prebuilt" / "default-18.bin"
 DEFAULT_SRC = SDK_DIR / "src" / "entries" / "demo_native_tab7.c"
 GEN_ASSETS = TOOLS_DIR / "gen_md3_assets.py"
 BUILD_SCRIPT = TOOLS_DIR / "build_addon.py"
@@ -72,6 +77,8 @@ HOOK_CHECKS = (
     ("SDK_PB_HOOKS=0x1", "相册显示焦点位置钩子"),
     ("SDK_SFX_INSTALL_OK", "自定义电子快门音效钩子"),
     ("SDK_MTOUCH_HOOKS=0x1", "原生菜单触摸控制钩子"),
+    ("SDK_MASK_INSTALLED=0x1", "实时取景画幅遮罩钩子"),
+    ("SDK_LUT_READY=0x1", "自定义 LUT 4 管线与风格包就绪"),
 )
 
 RESTORE_MARKERS = (
@@ -111,6 +118,38 @@ def resolve_effective_so(so_path: Path) -> Path:
     if (so_path == DEFAULT_SO or so_path.name == RELEASE_SO_ASSET_NAME) and PREBUILT_SO.is_file():
         return PREBUILT_SO
     return so_path
+
+
+def resolve_effective_lut_ko() -> Path | None:
+    """Prefer built a7r3_fl4.ko when present; fall back to bundled prebuilt/a7r3_fl4.ko."""
+    if DEFAULT_LUT_KO.is_file():
+        return DEFAULT_LUT_KO
+    if PREBUILT_LUT_KO.is_file():
+        return PREBUILT_LUT_KO
+    return None
+
+
+def resolve_effective_lut_bundle(lut_bundle: Path | None) -> Path | None:
+    """Use explicit LUT bundle when provided; otherwise fall back to prebuilt/default-18.bin."""
+    if lut_bundle is not None:
+        return lut_bundle
+    if PREBUILT_LUT_BUNDLE.is_file():
+        return PREBUILT_LUT_BUNDLE
+    return None
+
+
+def _resolve_lut_deploy_args(with_lut: bool, lut_bundle: Path | None) -> tuple[bool, Path | None, Path | None]:
+    if not with_lut:
+        return False, None, None
+    eff_ko = resolve_effective_lut_ko()
+    if eff_ko is None:
+        print("[!] 未找到 a7r3_fl4.ko（跳过内核 LUT 模块，仅部署用户态插件；第 3 页 LUT 项将置灰）。")
+        return False, None, None
+    validate_arm32_kmod_elf(eff_ko)
+    eff_bundle = resolve_effective_lut_bundle(lut_bundle)
+    if eff_bundle is not None and not eff_bundle.is_file():
+        raise FileNotFoundError(f"找不到指定的 LUT 风格包: {eff_bundle}")
+    return True, eff_ko, eff_bundle
 
 
 def validate_so_path(so_path: Path) -> None:
@@ -177,6 +216,11 @@ def print_hook_summary(log_text: str) -> None:
             "  [NOTE] 未提供本地 a7r3_dual_hud_payload.local.h，水平仪与直方图同显已置灰禁用（纯透传）。\n"
             "         连接相机后运行 `python tools/a7r3_addon_console.py gen-payload --from-camera`\n"
             "         或指定本地 viewStlrec.uxc 生成后执行 `update` 即可启用。"
+        )
+    if "SDK_LUT_READY=0x0" in seg:
+        print(
+            "  [NOTE] 自定义 LUT 当前未启用（例如使用了 --no-lut 或未加载 a7r3_fl4.ko / 风格包）；\n"
+            "         第 3 页 LUT 菜单项已置灰保护，可在 SD 卡 /LUT/ 放置 .bin 后点「刷新SD卡LUT包」或默认直接部署。"
         )
 
 
@@ -334,7 +378,7 @@ def action_check(so_path: Path) -> int:
         from ram_loader.build_mem_writer import build_mem_writer_elf as _mw  # noqa: F401
         from ram_loader.build_show_hex import build_show_hex_elf as _sh  # noqa: F401
         helpers_ok = True
-        helpers_msg = "已内置 (MIT)"
+        helpers_msg = "已内置 (GPL-3.0)"
     except Exception as exc:
         helpers_ok = False
         helpers_msg = f"加载失败 ({exc})"
@@ -380,16 +424,41 @@ def action_check(so_path: Path) -> int:
     else:
         print(f"  [INFO] 插件产物尚未准备: {so_path} (请恢复 prebuilt/ 或运行 build 编译)")
 
+    eff_lut_ko = resolve_effective_lut_ko()
+    if eff_lut_ko is not None:
+        try:
+            validate_arm32_kmod_elf(eff_lut_ko)
+            print(f"  [OK] LUT 内核模块 ELF 校验通过: {eff_lut_ko.relative_to(SDK_DIR)} ({eff_lut_ko.stat().st_size} bytes)")
+        except Exception as exc:
+            print(f"  [FAIL] LUT 内核模块校验失败: {exc}")
+            ok_all = False
+    else:
+        print("  [INFO] 未找到 a7r3_fl4.ko（自定义 LUT 功能将不可用）")
+
+    if PREBUILT_LUT_BUNDLE.is_file():
+        print(f"  [OK] 默认 LUT 风格包就绪: prebuilt/{PREBUILT_LUT_BUNDLE.name} ({PREBUILT_LUT_BUNDLE.stat().st_size} bytes)")
+    else:
+        print("  [INFO] 未内置 prebuilt/default-18.bin（将回退读取相机 SD 卡 /LUT/ 目录）")
+
     return 0 if ok_all else 1
 
 
-def action_deploy(so_path: Path, force: bool = False) -> int:
+def action_deploy(
+    so_path: Path,
+    force: bool = False,
+    with_lut: bool = True,
+    lut_bundle: Path | None = None,
+) -> int:
     validate_runtime_env()
     so_path = resolve_effective_so(so_path)
     validate_so_path(so_path)
+    eff_with_lut, eff_ko, eff_bundle = _resolve_lut_deploy_args(with_lut, lut_bundle)
 
     print(f"[*] 准备纯内存部署: {so_path.name} ({so_path.stat().st_size} bytes)")
-    print("[*] 安全模式: 仅写入 /tmp_bt (tmpfs) 与 im.elf 内存，零 NAND Flash 写入。")
+    if eff_with_lut and eff_ko is not None:
+        bundle_desc = eff_bundle.name if eff_bundle is not None else "仅 SD 卡 /LUT/"
+        print(f"[*] 同时部署 LUT 内核模块: {eff_ko.name} + 风格包: {bundle_desc}")
+    print("[*] 安全模式: 仅写入 /tmp_bt (tmpfs) 与 RAM，零 NAND Flash 写入。")
     driver_ctx, backend, sh = open_service_session(force=force)
     try:
         pid = get_im_pid(sh, force=force)
@@ -399,12 +468,29 @@ def action_deploy(so_path: Path, force: bool = False) -> int:
             safe_quit(sh)
             time.sleep(0.3)
 
-        rc = cmd_deploy(backend, sh, so_path, open_now=False, force=force)
+        rc = cmd_deploy(
+            backend,
+            sh,
+            so_path,
+            open_now=False,
+            force=force,
+            with_lut=eff_with_lut,
+            lut_ko=eff_ko,
+            lut_bundle=eff_bundle,
+        )
         time.sleep(0.3)
         log_text = read_log(sh)
         print_hook_summary(log_text)
         print("\n[+] 部署完成! 使用方式: 相机按 MENU -> 顶栏第 7 个大类 (拓展菜单)")
         return rc
+    finally:
+        driver_ctx.__exit__(None, None, None)
+
+
+def action_lut_stat(force: bool = False) -> int:
+    driver_ctx, backend, sh = open_service_session(force=force)
+    try:
+        return cmd_lut_stat(backend, sh)
     finally:
         driver_ctx.__exit__(None, None, None)
 
@@ -558,12 +644,17 @@ def action_init_camera(force: bool = False) -> int:
     return 0
 
 
-def action_update(so_path: Path, force: bool = False) -> int:
+def action_update(
+    so_path: Path,
+    force: bool = False,
+    with_lut: bool = True,
+    lut_bundle: Path | None = None,
+) -> int:
     rc = action_build(so_path)
     if rc != 0:
         return rc
     print("")
-    return action_deploy(so_path, force=force)
+    return action_deploy(so_path, force=force, with_lut=with_lut, lut_bundle=lut_bundle)
 
 
 def action_restore_driver() -> int:
@@ -713,6 +804,8 @@ def action_one_click(
     force: bool = False,
     rebuild: bool = False,
     keep_driver: bool = False,
+    with_lut: bool = True,
+    lut_bundle: Path | None = None,
 ) -> int:
     """Full end-to-end flow: auto deps -> auto prebuilt/build -> driver swap -> RAM deploy -> restore drivers."""
     boot_rc = ensure_python_deps()
@@ -803,6 +896,7 @@ def action_one_click(
                 print(f"[*] 使用已有插件产物: {so_path.name} ({so_path.stat().st_size} bytes，跳过编译)")
 
             validate_so_path(so_path)
+            eff_with_lut, eff_ko, eff_bundle = _resolve_lut_deploy_args(with_lut, lut_bundle)
             pid = get_im_pid(sh, force=force)
             print(f"[+] 相机主机进程 im.elf PID={pid}")
             if is_addon_running(read_log(sh)):
@@ -810,7 +904,16 @@ def action_one_click(
                 safe_quit(sh)
                 time.sleep(0.3)
 
-            rc = cmd_deploy(backend, sh, so_path, open_now=False, force=force)
+            rc = cmd_deploy(
+                backend,
+                sh,
+                so_path,
+                open_now=False,
+                force=force,
+                with_lut=eff_with_lut,
+                lut_ko=eff_ko,
+                lut_bundle=eff_bundle,
+            )
             if rc != 0:
                 return rc
             time.sleep(0.3)
@@ -836,15 +939,26 @@ def print_banner(so_path: Path) -> None:
     else:
         so_info = "未准备 (一键注入将自动从 Release 拉取)"
 
+    eff_lut_ko = resolve_effective_lut_ko()
+    eff_bundle = resolve_effective_lut_bundle(None)
+    if eff_lut_ko is not None and eff_bundle is not None:
+        lut_info = f"就绪 ({eff_lut_ko.name} + {eff_bundle.name}, 18 风格开箱可用)"
+    elif eff_lut_ko is not None:
+        lut_info = f"内核就绪 ({eff_lut_ko.name}，等待 SD 卡 /LUT/)"
+    else:
+        lut_info = "未准备 (仅启用纯用户态菜单)"
+
     print("=" * 68)
     print("  Sony ILCE-7RM3 (A7R3 v3.10) 原生第 7 大类拓展菜单控制台 (Route A1)")
     print("  [测试开发版] 存在潜在不稳定风险 · 仅写入 /tmp_bt 与 RAM")
     print("=" * 68)
     print(f"  目标插件: {so_path.name} -> {so_info}")
+    print(f"  内置 LUT: {lut_info}")
     print("-" * 68)
-    print("  [1] 全自动一键注入 (缺依赖自动pip + 内置prebuilt/.so开箱即用 + 自动换驱/部署/还原)")
+    print("  [1] 全自动一键注入 (缺依赖自动pip + 内置.so/.ko/18风格包 + 自动换驱/部署/还原)")
     print("  [2] 仅部署当前已编译插件 (不自动切换驱动)")
     print("  [3] 查看相机连接与运行状态 / 日志")
+    print("  [L] 查看自定义 LUT 内核命中与校准状态 (lut-stat)")
     print("  [4] 安全卸载插件并恢复原生钩子 (不重启相机)")
     print("  [5] 重新编译插件 (.so)")
     print("  [6] 编译并部署 (不自动切换驱动)")
@@ -855,11 +969,16 @@ def print_banner(so_path: Path) -> None:
     print("-" * 68)
 
 
-def interactive_loop(so_path: Path, force: bool = False) -> int:
+def interactive_loop(
+    so_path: Path,
+    force: bool = False,
+    with_lut: bool = True,
+    lut_bundle: Path | None = None,
+) -> int:
     while True:
         print_banner(so_path)
         try:
-            choice = input("请选择操作编号 [0-9]: ").strip()
+            choice = input("请选择操作编号 [0-9/L]: ").strip()
         except (EOFError, KeyboardInterrupt):
             print("\n已退出。")
             return 0
@@ -873,17 +992,19 @@ def interactive_loop(so_path: Path, force: bool = False) -> int:
         print("")
         try:
             if choice == "1":
-                action_one_click(so_path, force=force)
+                action_one_click(so_path, force=force, with_lut=with_lut, lut_bundle=lut_bundle)
             elif choice == "2":
-                action_deploy(so_path, force=force)
+                action_deploy(so_path, force=force, with_lut=with_lut, lut_bundle=lut_bundle)
             elif choice == "3":
                 action_status(force=force)
+            elif choice.lower() == "l":
+                action_lut_stat(force=force)
             elif choice == "4":
                 action_quit(force=force)
             elif choice == "5":
                 action_build(so_path)
             elif choice == "6":
-                action_update(so_path, force=force)
+                action_update(so_path, force=force, with_lut=with_lut, lut_bundle=lut_bundle)
             elif choice == "7":
                 action_check(so_path)
             elif choice == "8":
@@ -919,6 +1040,7 @@ def main() -> int:
             "restore-driver",
             "deploy",
             "status",
+            "lut-stat",
             "open",
             "quit",
             "build",
@@ -956,6 +1078,17 @@ def main() -> int:
         help="配合 one-click 使用：注入完成后暂时保留 libusb-win32 驱动以便后续快速调试 status/quit",
     )
     ap.add_argument(
+        "--no-lut",
+        action="store_true",
+        help="部署时跳过自定义 LUT 内核模块与默认风格包，仅部署用户态 .so 插件",
+    )
+    ap.add_argument(
+        "--lut-bundle",
+        type=Path,
+        default=None,
+        help="指定自定义 ZVLOOK01 .bin 风格包路径（默认使用 prebuilt/default-18.bin）",
+    )
+    ap.add_argument(
         "--so",
         type=Path,
         default=DEFAULT_SO,
@@ -975,21 +1108,40 @@ def main() -> int:
         return 1
 
     if args.action is None:
-        return interactive_loop(args.so, force=args.force)
+        return interactive_loop(
+            args.so,
+            force=args.force,
+            with_lut=not args.no_lut,
+            lut_bundle=args.lut_bundle,
+        )
 
     try:
         if args.action == "check":
             return action_check(args.so)
         if args.action == "one-click":
-            return action_one_click(args.so, force=args.force, rebuild=args.rebuild, keep_driver=args.keep_driver)
+            return action_one_click(
+                args.so,
+                force=args.force,
+                rebuild=args.rebuild,
+                keep_driver=args.keep_driver,
+                with_lut=not args.no_lut,
+                lut_bundle=args.lut_bundle,
+            )
         if args.action == "download-so":
             return action_download_so(args.so)
         if args.action == "restore-driver":
             return action_restore_driver()
         if args.action == "deploy":
-            return action_deploy(args.so, force=args.force)
+            return action_deploy(
+                args.so,
+                force=args.force,
+                with_lut=not args.no_lut,
+                lut_bundle=args.lut_bundle,
+            )
         if args.action == "status":
             return action_status(force=args.force)
+        if args.action == "lut-stat":
+            return action_lut_stat(force=args.force)
         if args.action == "open":
             return action_open(force=args.force)
         if args.action == "quit":
@@ -997,7 +1149,12 @@ def main() -> int:
         if args.action == "build":
             return action_build(args.so)
         if args.action == "update":
-            return action_update(args.so, force=args.force)
+            return action_update(
+                args.so,
+                force=args.force,
+                with_lut=not args.no_lut,
+                lut_bundle=args.lut_bundle,
+            )
         if args.action == "gen-payload":
             return action_gen_payload(from_camera=args.from_camera, force=args.force)
         if args.action == "init-camera":

@@ -5,7 +5,7 @@
 [![Mode](https://img.shields.io/badge/Mode-Pure--RAM%20(%2Ftmp__bt)-brightgreen.svg)]()
 [![Windows](https://img.shields.io/badge/Windows-One--Click%20Auto%20Driver-0078D6.svg)]()
 [![Compliance](https://img.shields.io/badge/Firmware-Zero%20Proprietary%20Assets-blue.svg)]()
-[![License](https://img.shields.io/badge/License-MIT-green.svg)]()
+[![License](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
 面向 **Sony α7R III（ILCE-7RM3，目标固件 v3.10）** 的纯内存（Pure-RAM）动态拓展框架与自动化工具链。通过 USB Service Mode 将纯原创自研 `.so` 注入运行中的 `im.elf` 进程内存，在相机原厂 `MENU` 顶栏原生扩展出**第 7 大类「拓展菜单」**；全程**零 Flash / NAND 写入、零 `.text` 代码段补丁**，相机断电重启后 100% 恢复原厂状态。
 
@@ -28,35 +28,49 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | [`v2.2.2-native-tab7`](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/tag/v2.2.2-native-tab7)（[全部 Releases](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/latest)） |
-| 随仓库内置路径 | [`prebuilt/demo_native_tab7_ram.so`](prebuilt/demo_native_tab7_ram.so)（`117,592 bytes`，纯原创零 Sony 固件字节，开箱即用） |
-| SHA-256 校验 | `6a939a9b8878202cdc50f106991c361082fc922111a671c0009a71a11a4b7482` |
+| 当前版本 | [`v2.2.2-native-tab7`](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/tag/v2.2.2-native-tab7)（[全部 Releases](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/latest)，`prebuilt/` 已同步包含分支最新编译产物） |
+| 随仓库内置 `.so` | [`prebuilt/demo_native_tab7_ram.so`](prebuilt/demo_native_tab7_ram.so)（`160,180 bytes`，纯原创零 Sony 固件字节，开箱即用） |
+| `.so` SHA-256 | `813936da465c60397cfed96131be63356f843b7847d028474bc81f01c5571354` |
+| 随仓库内置 LUT `.ko` | [`prebuilt/a7r3_fl4.ko`](prebuilt/a7r3_fl4.ko)（`17,408 bytes`，`aed98698...ab4d6`）与 [`prebuilt/a7r3_lut_probe.ko`](prebuilt/a7r3_lut_probe.ko)（`3,856 bytes`，`5b1e8687...9fdff`） |
+| 随仓库内置 LUT 风格包 | [`prebuilt/default-18.bin`](prebuilt/default-18.bin)（`38,832 bytes`，18 组风格开箱即用，SHA-256 `10324993...13484f`，MIT） |
 | 独立 Release 镜像 | [`demo_native_tab7_ram.so`](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/latest/download/demo_native_tab7_ram.so)（仅当删空 `prebuilt/` 且无本地 `build/` 时兜底拉取） |
 
 ---
 
-## 机内功能与菜单一览（2 页共 10 项）
+## 机内功能与菜单一览（3 页共 18 项）
 
-注入成功后，在相机按下 `MENU` 键，顶栏右侧会出现原厂风格的**第 7 个大类「拓展菜单」**（共 2 页、10 个交互项）：
+注入成功后，在相机按下 `MENU` 键，顶栏右侧会出现原厂风格的**第 7 个大类「拓展菜单」**（共 3 页、18 个交互项）：
 
 | 页码 | 菜单项 | 类型 | 功能说明 |
 | --- | --- | --- | --- |
 | 第 1 页 | **屏蔽曝光补偿波轮** | 开关 | 拦截物理 EV 曝光补偿拨盘事件与轮询状态，防止误触改变曝光 |
 | 第 1 页 | **水平仪与直方图同显** | 开关 | 在电子水平仪模式下同步叠显实时直方图（依赖运行时校验载荷，无载荷时自动置灰并安全透传） |
-| 第 1 页 | **相册显示焦点位置** | 开关 | 回放照片时自动解析 EXIF Sony MakerNote (`0x2027`) 并叠绘像素级无损对焦红框；兼容连拍组、`DISP`、放大与 `MENU` 退让，支持三缓冲采样并在删除等原生弹窗期间自动抑制防遮挡 |
-| 第 1 页 | **菜单触摸控制** | 开关 | 为原生按键式菜单注入纯内存触摸控制：支持 7 大类点击直达、标题栏翻页、行项点击、二级滚动弹窗及白平衡左侧滚轮点选 |
+| 第 1 页 | **相册显示焦点位置** | 三模式选择 | 回放照片时自动解析 EXIF Sony MakerNote (`0x2027`) 并叠绘像素级无损对焦框（`关闭` / `小` / `大`）；兼容连拍组、`DISP`、放大与 `MENU` 退让，支持三缓冲采样并在删除等原生弹窗期间自动抑制防遮挡 |
+| 第 1 页 | **菜单触摸控制** | 开关 | 为原生按键式界面注入纯内存触摸控制：支持 7 大类点击直达、标题栏翻页、行项点击、二级滚动弹窗、白平衡左侧滚轮点选，以及相册左右滑动翻页、双指缩放、连拍组封面单击进入与组内 1× 双指捏合退出 |
 | 第 1 页 | **快门自定义音效** | 四模式选择 | 控制自定义快门音触发时机（`关闭` / `机械快门启用` / `电子快门启用` / `均启用`），通过机身扬声器 ADF 通道异步播放 |
 | 第 1 页 | **快门音效音量** | 三档选择 | 调节自定义快门音播放音量（`低` / `中` / `高`） |
 | 第 2 页 | **选择快门音效** | 列表选择 | 选择唯一内置测试音效（`内置测试音效`）或 SD 卡 `/SHUTTER_SFX/` 目录下扫描到的 `.wav` 音效 |
 | 第 2 页 | **试听当前快门音效** | 执行 | 立即通过机身扬声器试听当前选中的快门音效 |
 | 第 2 页 | **刷新SD卡音效列表** | 执行 + 弹窗 | 重新扫描卡槽 1 / 卡槽 2（含 exFAT / FAT32）`/SHUTTER_SFX/` 目录下的 `.wav` 文件，并弹出扫描结果提示框 |
-| 第 2 页 | **恢复全部默认设置** | 执行 | 一键将拓展菜单内所有增强开关与音效选项恢复为默认关闭状态 |
+| 第 2 页 | **实时取景画幅遮罩** | 四档选择 | 在实时取景画面通过原生 `ACT_IconGridLine` GPU 合成叠加 `关闭` / `4:3` / `1:1` / `2.35:1` 构图遮罩 |
+| 第 2 页 | **遮罩显示样式** | 三档选择 | 设置实时取景画幅遮罩的显示风格：`半透明` / `纯黑` / `仅框线` |
+| 第 2 页 | **恢复全部默认设置** | 执行 | 一键将拓展菜单内所有增强开关、遮罩与音效选项恢复为默认关闭状态 |
+| 第 3 页 | **自定义 LUT 风格** | 列表选择 | 实时切换机内胶片/LUT 色彩风格（`关闭` + 最多 18 组风格），同步作用于实时取景、EVF 与直出 JPEG；未加载 `a7r3_fl4.ko` 或有效风格包时自动置灰 |
+| 第 3 页 | **LUT 强度** | 10 档选择 | 调节自定义 LUT 混合强度（`10%` ～ `100%`），矩阵、系数、3D 网格与 Gamma 同步插值 |
+| 第 3 页 | **LUT 对比度** | 7 档选择 | 微调曲线对比度（`-6` ～ `+6`） |
+| 第 3 页 | **LUT 饱和度** | 7 档选择 | 微调色彩饱和度（`-6` ～ `+6`） |
+| 第 3 页 | **LUT 褪色** | 10 档选择 | 抬升暗部黑位营造胶片褪色感（`0` ～ `9`） |
+| 第 3 页 | **刷新SD卡LUT包** | 执行 + 弹窗 | 从卡槽 1 / 卡槽 2（FAT32 / exFAT）`/LUT/` 或 `/ZVC/` 目录热加载 `ZVLOOK01` `.bin` 风格包 |
 
 ### 模块与源码对应关系
 
 - 入口与线程管理：[`src/entries/demo_native_tab7.c`](src/entries/demo_native_tab7.c)
 - 原生第 7 大类与设置节点树：[`src/modules/a7r3_native_tab7.c`](src/modules/a7r3_native_tab7.c)
+- 自定义 LUT 管理与 SD 卡热加载：[`src/modules/a7r3_lut.c`](src/modules/a7r3_lut.c) / [`src/modules/a7r3_lut.h`](src/modules/a7r3_lut.h)
+- 纯 RAM 4 管线 LUT 内核模块与只读探针：[`src/kmod/`](src/kmod/)（编译生成 [`prebuilt/a7r3_fl4.ko`](prebuilt/a7r3_fl4.ko) 与 [`prebuilt/a7r3_lut_probe.ko`](prebuilt/a7r3_lut_probe.ko)，构建脚本 [`tools/build_lut_kmod.py`](tools/build_lut_kmod.py)）
 - 纯内存菜单触摸控制：[`src/modules/a7r3_menu_touch.c`](src/modules/a7r3_menu_touch.c)
+- 触控手势与连拍组手势：[`src/modules/a7r3_gesture.c`](src/modules/a7r3_gesture.c)
+- 实时取景画幅遮罩（GPU 合成）：[`src/modules/a7r3_frame_mask.c`](src/modules/a7r3_frame_mask.c)
 - 水平仪与直方图同显：[`src/modules/a7r3_dual_hud.c`](src/modules/a7r3_dual_hud.c) —— 运行时从 `/tmp_bt/dual_hud_payload.bin` 读取载荷，加载前执行 `DHUD` 魔数、精确长度 `2380` 与 FNV-1a-32 校验，失败即降级透传；**编译出的 `.so` 本身含零字节 Sony 布局数据**
 - 回放对焦点显示：[`src/modules/a7r3_pb_focus.c`](src/modules/a7r3_pb_focus.c)
 - 电子快门自定义音效：[`src/modules/a7r3_shutter_sfx.c`](src/modules/a7r3_shutter_sfx.c)
@@ -84,7 +98,7 @@
    - 直接双击根目录 **[一键注入拓展菜单.bat](一键注入拓展菜单.bat)**（或以管理员运行 `python tools/a7r3_addon_console.py one-click`）。
    - 脚本会自动完成全部闭环并已在真实 Windows 环境验证通过：
      1. 自动请求 UAC 管理员权限，并检测补装缺失的 3 个 Python 依赖（`keystone-engine`、`pyusb`、`pycryptodomex`）；
-     2. 自动校验并选用仓库内置 [`prebuilt/demo_native_tab7_ram.so`](prebuilt/demo_native_tab7_ram.so)（本地有 `build/demo_native_tab7_ram.so` 时优先使用本地编译版）；
+     2. 自动校验并选用仓库内置 [`prebuilt/demo_native_tab7_ram.so`](prebuilt/demo_native_tab7_ram.so)、[`prebuilt/a7r3_fl4.ko`](prebuilt/a7r3_fl4.ko) 与 [`prebuilt/default-18.bin`](prebuilt/default-18.bin)（本地 `build/` 存在时优先使用本地编译版；附加 `--no-lut` 可跳过 LUT 内核模块）；
      3. 自动将内置驱动助手复制到临时目录（规避下载目录 / 工作区的 Low Mandatory Level 与 Mark-of-the-Web 限制），临时为 `054C:0BFF` 安装 `libusb-win32`；
      4. 自动切入 Service Mode 并临时绑定 `054C:0336` / `02A9`；
      5. 如本机尚无运行时双显载荷，自动从已连接相机只读提取 `viewStlrec.uxc`、校验 SHA-256 后生成并上传 `/tmp_bt/dual_hud_payload.bin`；
@@ -129,6 +143,36 @@
 
 ---
 
+### 方式三：手机（Android + Termux，免 root）
+
+没有电脑时，可以用一台 Android 手机通过 OTG 线完成同样的纯 RAM 注入。
+完整文档见 [`mobile/README.md`](mobile/README.md)。
+
+**前提**：Termux（F-Droid 版）+ **Termux:API** 应用 + OTG 数据线；
+相机 `MENU -> 设置(黄箱子) -> USB连接` 设为 **大容量存储 (Mass Storage)**。
+
+```bash
+pkg install -y git
+git clone https://github.com/Kevin2651486613/a7r3-ram-extension-menu
+cd a7r3-ram-extension-menu
+bash mobile/install.sh      # 装依赖 + 汇编器自检 + 注册 inject 命令
+inject                      # 插上相机后，一条命令完成注入
+```
+
+它会自动扫描设备、切 Service Mode、等待 `054C:0336` 重枚举，再部署插件；
+免 root，全程零 Flash 写入。若相机已在服务模式会跳过切换直接部署，
+所以中途失败后重跑一次 `inject` 即可续跑。
+
+> 原生 keystone 在 aarch64 的 Termux 上没有可用轮子，
+> [`mobile/termux/keystone.py`](mobile/termux/keystone.py) 把同一接口转发给 Termux 自带的
+> `llvm-mc` + `ld.lld` + `llvm-objcopy`，输出与真 keystone 逐字节一致
+> （`mobile/termux/selftest.py` 可验证）。
+
+> 已知限制：每次开机都要重新注入；首次会弹 USB 授权框；
+> 免 root 依赖机型允许内核 detach，部分机型会报 `BUSY`，此时只能改用电脑或 root。
+
+---
+
 ## 安全边界与 Fail-Closed 设计
 
 1. **零 Flash / NAND 写入**：所有部署文件和运行时日志严格限制在 `/tmp_bt/`；部署前强制验证 `/tmp_bt` 为 `tmpfs` 挂载点且剩余空间充足，断电重启即彻底清空。
@@ -151,6 +195,26 @@ ffmpeg -i input.mp3 -c:a pcm_s16le -ar 24000 -ac 1 shutter_custom.wav
 
 ---
 
+## 纯 RAM 自定义 LUT（已内置 18 组风格，开箱即用）
+
+双击 [`一键注入拓展菜单.bat`](一键注入拓展菜单.bat) 或运行 `python tools/a7r3_addon_console.py one-click` 时，现已**默认自动部署** `a7r3_fl4.ko` 与内置 18 组风格包 [`prebuilt/default-18.bin`](prebuilt/default-18.bin)，同步作用于实时取景、EVF 与直出 JPEG，**不改动任何 Flash 分区**：
+
+1. **只读探针预检（可选，确认 6/6 点位匹配）**：
+   ```powershell
+   python tools/deploy_ram.py probe-lut
+   ```
+2. **自定义包或仅纯用户态模式**：
+   - 使用自定义 `ZVLOOK01` `.bin` 包：`python tools/a7r3_addon_console.py one-click --lut-bundle <path/to/bundle.bin>`（也可将 `.bin` 放入相机存储卡 `/LUT/` 或 `/ZVC/` 目录，并在菜单第 3 页点 **刷新SD卡LUT包** 热加载，支持 FAT32 与 exFAT）。
+   - 跳过 LUT 内核模块（仅部署纯用户态插件，可通过 `quit` 无重启完整卸载）：`python tools/a7r3_addon_console.py one-click --no-lut`。
+3. **查询机内内核态命中与校准状态**：
+   ```powershell
+   python tools/a7r3_addon_console.py lut-stat
+   ```
+   - **PP（S-Log / HLG）自动旁路保护**：检测到非标准创意风格 Gamma 分段轴（S-Log2/3、HLG 等）时自动旁路 4 条 LUT 管线，防止 Log 灰片被误套风格。
+   - **断电清除边界**：`a7r3_fl4.ko` 为避免 `rmmod` 瞬间图像线程滞留跳板而标记为 `[permanent]`；菜单切回「关闭」可即时直通原厂，彻底清除该内核模块需完全断电冷重启（关机后拔电池）。
+
+---
+
 ## 仓库目录结构
 
 ```text
@@ -159,7 +223,7 @@ a7r3-ram-extension-menu/
 ├── DISCLAIMER.md                      # 相机变砖免责声明、稳定性警告与合规声明（必读）
 ├── CONTRIBUTING.md                    # 二次开发、Issue 与 PR 规范（含安全红线）
 ├── CREDITS.md                         # 引用工程、外部依赖与协议完整清单
-├── LICENSE                            # MIT 开源协议与第三方随附工具说明
+├── LICENSE                            # GPLv3 开源协议与第三方随附工具说明
 ├── requirements.txt                   # Python 依赖清单
 ├── .env.example                       # 可选本机路径覆盖模板（按需复制为 .env.local）
 ├── .gitignore                         # 忽略 build/、.env.local、*.local.h、firmware/、experiments/ 等
@@ -169,7 +233,8 @@ a7r3-ram-extension-menu/
 ├── prebuilt/                          # 随仓库内置纯原创预编译 .so（开箱即用，零专有固件字节）
 ├── src/
 │   ├── core/                          # 核心 SDK：系统调用、显存读取、绘制、输入与按键钩子
-│   ├── modules/                       # 功能模块：第 7 大类、菜单触摸、双显、回放对焦、快门音效
+│   ├── modules/                       # 功能模块：第 7 大类、自定义 LUT、触摸、手势、画幅遮罩、双显、对焦、音效
+│   ├── kmod/                          # 纯 RAM 自定义 LUT 4 管线内核模块与只读探针（a7r3_fl4.ko / a7r3_lut_probe.ko）
 │   ├── entries/                       # 主线入口：demo_native_tab7.c
 │   └── legacy/                        # 已暂停开发的 MD3 / 早期示例归档（默认不参与编译）
 ├── tools/
@@ -177,12 +242,17 @@ a7r3-ram-extension-menu/
 │   ├── a7r3_addon_console.py          # 统一交互式 / CLI 控制台
 │   ├── win_usb_driver.py              # Windows 临时 libusb-win32 驱动切换与全量还原管理器
 │   ├── win_driver/                    # 独立随附命令行助手 wdi-simple.exe（pbatard/libwdi v1.5.1, LGPL-3.0）
-│   ├── build_addon.py                 # freestanding 编译与 ELF 严格校验
+│   ├── build_addon.py                 # freestanding 编译 .so 与 ELF 严格校验
+│   ├── build_lut_kmod.py              # freestanding 编译 .ko（a7r3_fl4.ko / a7r3_lut_probe.ko）与符号校验
 │   ├── deploy_ram.py                  # 多重边界校验纯 RAM (/tmp_bt) 部署器
 │   ├── gen_dual_hud_payload.py        # 提取并校验 viewStlrec.uxc 生成运行时 dual_hud_payload.bin
 │   ├── gen_md3_assets.py              # （归档）仅 legacy MD3 使用
 │   ├── vendor/pmca/                   # 内置精简版 USB/Senser 通信层（ma1co/Sony-PMCA-RE, MIT）
-│   └── ram_loader/                    # 纯 RAM 注入助手（MIT 清洁室内置实现）
+│   └── ram_loader/                    # 纯 RAM 注入助手（清洁室内置实现）
+├── mobile/                            # 手机注入方案（Android + Termux，免 root）
+│   ├── README.md                      # 手机端原理、安装、使用与故障排查
+│   ├── install.sh                     # Termux 一键安装（依赖 + 汇编器自检 + inject 命令）
+│   └── termux/                        # inject / 切模式 / 部署 / LLVM 汇编垫片
 └── docs/
     ├── ARCHITECTURE.md                # 总体架构、纯 RAM 注入与各模块实现思路
     ├── FIRMWARE_OFFSETS_V310.md       # A7R3 v3.10 互操作性地址偏移与通信协议笔记
@@ -213,7 +283,7 @@ a7r3-ram-extension-menu/
 
 - **[ma1co/Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE)**（`ma1co`，MIT）：USB Service Mode 握手、Senser 终端与文件读写底层通道；
 - **[pbatard/libwdi](https://github.com/pbatard/libwdi)**（LGPL-3.0）& **[mcuee/libusb-win32](https://github.com/mcuee/libusb-win32)**（GPL-3.0 / LGPL-3.0）：提供 Windows 一键自动换驱独立助手 `wdi-simple.exe`；
-- **[Bigrabbit057/sony-a7r3-creative-studio](https://github.com/Bigrabbit057/sony-a7r3-creative-studio)**（`Bigrabbit057`）：A7R3 双显 HUD 与显存结构研究参考（本项目均采用 MIT 清洁室重写，未复用其代码）；
+- **[Bigrabbit057/sony-a7r3-creative-studio](https://github.com/Bigrabbit057/sony-a7r3-creative-studio)**（`Bigrabbit057`）：A7R3 双显 HUD 与显存结构研究参考（本项目均采用清洁室重写，未复用其代码）；
 - **[Derek2011cc](https://github.com/Derek2011cc/A7M3-Firmware-QEMU-Boot-Experiment)**（*A7M3-Firmware-QEMU-Boot-Experiment* / *a7m3-QEMU-shell* / *a7m3-connect-shell*）与 **[chocotan](https://github.com/chocotan/a7c2-qemu)**（*a7c2-qemu* / *a7m3-qemu* / *zve10-qemu*）：QEMU 固件仿真、OSD 渲染与纯内存注入方法论参考；
 - **[robinshie/Sony_A7M3](https://github.com/robinshie/Sony_A7M3)**、**DavidBuchanan314**（*ILCE-7M4-RE*）、**Lost-week-1025**（*CXD90045-FPSU*）、**YuuLuo**（*a7c2-service-preload*）：Sony Alpha 分区、符号与服务模式先行研究；
 - **[LLVM / Clang + LLD](https://github.com/llvm/llvm-project)** 与 **[Keystone Engine](https://github.com/keystone-engine/keystone)**：ARMv7-A 交叉编译与远程跳板汇编工具链。
@@ -230,3 +300,20 @@ a7r3-ram-extension-menu/
 - [工具链配置、编译约束与部署指南 (docs/TOOLS_AND_BUILD.md)](docs/TOOLS_AND_BUILD.md)
 - [实机调试踩坑记录与根因分析 (docs/LESSONS_LEARNED.md)](docs/LESSONS_LEARNED.md)
 - [给 AI Agent 的环境准备与离线自检提示词 (docs/AGENT_PROMPT.md)](docs/AGENT_PROMPT.md)
+- [手机注入方案（Android + Termux，免 root）(mobile/README.md)](mobile/README.md)
+
+---
+
+## 开源协议
+
+本仓库原创代码与文档自本次协议变更起以 **[GPL-3.0](LICENSE)** 开源（此前已发布的版本仍按 MIT 提供，不可追溯撤回）。内置的 `tools/vendor/pmca/` 保留其上游 MIT 许可声明并按 GPL-3.0 组合分发；`tools/win_driver/wdi-simple.exe` 按上游 LGPL-3.0 / GPL-3.0 独立分发。完整第三方组件与依赖许可清单见 [CREDITS.md](CREDITS.md)。
+
+---
+
+## 支持项目
+
+如果你喜欢本项目并觉得它对你有帮助，欢迎扫码支持（支付宝 / 微信支付）。
+
+收到的资金将全部用于该项目的持续推进或相关项目的开发，希望大家多多支持，减轻一些 token 压力。
+
+![支持项目收款码](docs/images/support-qr.png)

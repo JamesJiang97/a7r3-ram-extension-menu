@@ -37,6 +37,8 @@ MODULE_SRCS = [
     MODULES_DIR / "a7r3_shutter_sfx.c",
     MODULES_DIR / "a7r3_menu_touch.c",
     MODULES_DIR / "a7r3_gesture.c",
+    MODULES_DIR / "a7r3_frame_mask.c",
+    MODULES_DIR / "a7r3_lut.c",
     MODULES_DIR / "a7r3_native_tab7.c",
 ]
 
