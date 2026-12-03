@@ -475,7 +475,7 @@ def parse_map_rx_base(maps_text: str, suffix: str) -> int | None:
     return None
 
 
-def get_verified_im_pid(sh, force: bool = False) -> int:
+def get_verified_im_pid(sh, force: bool = False, require_pid_158: bool = True) -> int:
     raw = sh("/bin/busybox pidof im.elf").strip()
     tokens = [tok for tok in raw.split() if tok.isdigit()]
     if len(tokens) != 1:
@@ -491,7 +491,7 @@ def get_verified_im_pid(sh, force: bool = False) -> int:
     exe = sh(f"/bin/busybox readlink /proc/{pid}/exe 2>/dev/null || true").strip()
     if exe and not exe.endswith("/im.elf") and not force:
         raise RuntimeError(f"/proc/{pid}/exe 校验失败: {exe!r}，如需跳过请传 --force")
-    if pid != 158:
+    if pid != 158 and require_pid_158:
         print(
             f"[*] 检测到 im.elf PID={pid}（常规启动通常为 158，关闭蓝牙/飞行模式等会导致 PID 偏移，已通过 comm/exe 校验）"
         )
