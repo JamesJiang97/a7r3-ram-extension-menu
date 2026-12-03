@@ -5,6 +5,7 @@
 #include "a7r3_pb_focus.h"
 #include "a7r3_shutter_sfx.h"
 #include "a7r3_frame_mask.h"
+#include "a7r3_lut.h"
 #include "a7r3_sys.h"
 
 /* Verified A7R3 v3.10 viewUnified2.so & libObj.so offsets */
@@ -61,7 +62,13 @@
 #define PROC_ID_EXT_MENU_TOUCH    0x7f0a
 #define PROC_ID_EXT_FRAME_MASK       0x7f0b
 #define PROC_ID_EXT_FRAME_MASK_STYLE 0x7f0c
-#define PROC_ID_EXT_MAX              0x7f0c
+#define PROC_ID_EXT_LUT_SELECT       0x7f0d
+#define PROC_ID_EXT_LUT_STRENGTH     0x7f0e
+#define PROC_ID_EXT_LUT_CONTRAST     0x7f0f
+#define PROC_ID_EXT_LUT_SAT          0x7f10
+#define PROC_ID_EXT_LUT_FADE         0x7f11
+#define PROC_ID_EXT_LUT_RESCAN       0x7f12
+#define PROC_ID_EXT_MAX              0x7f12
 
 /* Custom synthetic string resource IDs */
 #define STR_SYN_BASE              0x7f010000u
@@ -107,7 +114,25 @@
 #define STR_SYN_MASK_STYLE_SEMI   0x7f010028u
 #define STR_SYN_MASK_STYLE_SOLID  0x7f010029u
 #define STR_SYN_MASK_STYLE_LINE   0x7f01002au
-#define STR_SYN_SFX_ITEM_BASE     0x7f010080u
+#define STR_SYN_LUT_SEL_T         0x7f01002bu
+#define STR_SYN_LUT_SEL_G         0x7f01002cu
+#define STR_SYN_LUT_STR_T         0x7f01002du
+#define STR_SYN_LUT_STR_G         0x7f01002eu
+#define STR_SYN_LUT_CON_T         0x7f01002fu
+#define STR_SYN_LUT_CON_G         0x7f010030u
+#define STR_SYN_LUT_SAT_T         0x7f010031u
+#define STR_SYN_LUT_SAT_G         0x7f010032u
+#define STR_SYN_LUT_FADE_T        0x7f010033u
+#define STR_SYN_LUT_FADE_G        0x7f010034u
+#define STR_SYN_LUT_SCAN_T        0x7f010035u
+#define STR_SYN_LUT_SCAN_G        0x7f010036u
+#define STR_SYN_LUT_SCAN_DONE     0x7f010037u
+#define STR_SYN_LUT_SCAN_OK       0x7f010038u
+#define STR_SYN_LUT_STR_BASE      0x7f010040u /* 10 items: 10%..100% */
+#define STR_SYN_LUT_LVL_BASE      0x7f010050u /* 7 items: -6,-4,-2,0,+2,+4,+6 */
+#define STR_SYN_LUT_FADE_BASE     0x7f010060u /* 10 items: 0..9 */
+#define STR_SYN_SFX_ITEM_BASE     0x7f010080u /* up to 17 SFX items */
+#define STR_SYN_LUT_ITEM_BASE     0x7f010100u /* up to 19 LUT items */
 
 /* Exact 40-byte A7R3 CmnViewSettingNode layout */
 struct cmn_setting_prop_rec {
@@ -193,6 +218,8 @@ static void *volatile g_last_mlt;
 static volatile int g_scan_popup_opening;
 static char g_scan_popup_msg[64];
 static char g_scan_row_msg[32];
+static char g_lut_scan_popup_msg[64];
+static char g_lut_scan_row_msg[32];
 
 static volatile unsigned g_mlt_hits;
 static volatile unsigned g_mgr_hits;
@@ -230,6 +257,13 @@ static const struct cmn_setting_prop_rec g_page2_recs[] = {
 };
 static const struct cmn_setting_props g_page2_props = { g_page2_recs, 3 };
 
+static const struct cmn_setting_prop_rec g_page3_recs[] = {
+    { 0x00, 0, STR_SYN_TAB_TITLE },
+    { 0x06, 0, STR_SYN_TAB_TITLE },
+    { 0x0b, 1, 3u },
+};
+static const struct cmn_setting_props g_page3_props = { g_page3_recs, 3 };
+
 #define DECL_TOGGLE_ITEM(TAG, STR_T, STR_G, PROC_ID) \
     static const struct cmn_setting_prop_rec TAG##_recs[] = { \
         { 0x00, 0, (STR_T) }, \
@@ -265,6 +299,13 @@ DECL_TOGGLE_ITEM(g_p2_scan,   STR_SYN_SFX_SCAN_T,   STR_SYN_SFX_SCAN_G,   PROC_I
 DECL_TOGGLE_ITEM(g_p2_mask,   STR_SYN_MASK_T,       STR_SYN_MASK_G,       PROC_ID_EXT_FRAME_MASK)
 DECL_TOGGLE_ITEM(g_p2_mstyle, STR_SYN_MASK_STYLE_T, STR_SYN_MASK_STYLE_G, PROC_ID_EXT_FRAME_MASK_STYLE)
 DECL_EXEC_ITEM  (g_p2_rst,    STR_SYN_RESET_T,      STR_SYN_RESET_G,      PROC_ID_EXT_RESET_ALL)
+
+DECL_TOGGLE_ITEM(g_p3_lut_sel,  STR_SYN_LUT_SEL_T,  STR_SYN_LUT_SEL_G,  PROC_ID_EXT_LUT_SELECT)
+DECL_TOGGLE_ITEM(g_p3_lut_str,  STR_SYN_LUT_STR_T,  STR_SYN_LUT_STR_G,  PROC_ID_EXT_LUT_STRENGTH)
+DECL_TOGGLE_ITEM(g_p3_lut_con,  STR_SYN_LUT_CON_T,  STR_SYN_LUT_CON_G,  PROC_ID_EXT_LUT_CONTRAST)
+DECL_TOGGLE_ITEM(g_p3_lut_sat,  STR_SYN_LUT_SAT_T,  STR_SYN_LUT_SAT_G,  PROC_ID_EXT_LUT_SAT)
+DECL_TOGGLE_ITEM(g_p3_lut_fade, STR_SYN_LUT_FADE_T, STR_SYN_LUT_FADE_G, PROC_ID_EXT_LUT_FADE)
+DECL_TOGGLE_ITEM(g_p3_lut_scan, STR_SYN_LUT_SCAN_T, STR_SYN_LUT_SCAN_G, PROC_ID_EXT_LUT_RESCAN)
 
 #define DECL_OPT_REC(TAG, STR_T, STR_G, ICON, STAT, VAL) \
     static const struct cmn_setting_prop_rec TAG##_recs[] = { \
@@ -310,8 +351,10 @@ DECL_OPT_REC(g_opt_sfx_m2, STR_SYN_SFX_MODE_ESHUT, STR_SYN_SFX_EN_G, 0u, 0u, A7R
 DECL_OPT_REC(g_opt_sfx_m3, STR_SYN_SFX_MODE_BOTH,  STR_SYN_SFX_EN_G, 0u, 0u, A7R3_SFX_MODE_BOTH)
 
 /* SD scan completion options (2 children required for ViewSettingMenu Level-2 popup) */
-DECL_OPT_REC(g_opt_scan_done, STR_SYN_SFX_SCAN_DONE, STR_SYN_SFX_SCAN_G, 0u, 0u, 0u)
-DECL_OPT_REC(g_opt_scan_ok,   STR_SYN_SFX_SCAN_OK,   STR_SYN_SFX_SCAN_G, 0u, 0u, 1u)
+DECL_OPT_REC(g_opt_scan_done,     STR_SYN_SFX_SCAN_DONE, STR_SYN_SFX_SCAN_G, 0u, 0u, 0u)
+DECL_OPT_REC(g_opt_scan_ok,       STR_SYN_SFX_SCAN_OK,   STR_SYN_SFX_SCAN_G, 0u, 0u, 1u)
+DECL_OPT_REC(g_opt_lut_scan_done, STR_SYN_LUT_SCAN_DONE, STR_SYN_LUT_SCAN_G, 0u, 0u, 0u)
+DECL_OPT_REC(g_opt_lut_scan_ok,   STR_SYN_LUT_SCAN_OK,   STR_SYN_LUT_SCAN_G, 0u, 0u, 1u)
 
 /* Volume options (0=Low, 1=Mid, 2=High) */
 DECL_OPT_REC(g_opt_vol0, STR_SYN_VOL_LOW,  STR_SYN_SFX_VOL_G, 0u, 0u, 0u)
@@ -323,6 +366,32 @@ static struct cmn_setting_prop_rec g_sfx_opt_recs[A7R3_SFX_MAX_TOTAL][8];
 static struct cmn_setting_props g_sfx_opt_props[A7R3_SFX_MAX_TOTAL];
 static struct cmn_setting_node g_sfx_opt_nodes[A7R3_SFX_MAX_TOTAL];
 static void *g_sfx_opt_ptrs[A7R3_SFX_MAX_TOTAL];
+
+/* LUT Page 3 dynamic option tables */
+static struct cmn_setting_prop_rec g_lut_opt_recs[A7R3_LUT_MAX_TOTAL][8];
+static struct cmn_setting_props g_lut_opt_props[A7R3_LUT_MAX_TOTAL];
+static struct cmn_setting_node g_lut_opt_nodes[A7R3_LUT_MAX_TOTAL];
+static void *g_lut_opt_ptrs[A7R3_LUT_MAX_TOTAL];
+
+static struct cmn_setting_prop_rec g_lut_str_recs[10][8];
+static struct cmn_setting_props g_lut_str_props[10];
+static struct cmn_setting_node g_lut_str_nodes[10];
+static void *g_lut_str_ptrs[10];
+
+static struct cmn_setting_prop_rec g_lut_con_recs[7][8];
+static struct cmn_setting_props g_lut_con_props[7];
+static struct cmn_setting_node g_lut_con_nodes[7];
+static void *g_lut_con_ptrs[7];
+
+static struct cmn_setting_prop_rec g_lut_sat_recs[7][8];
+static struct cmn_setting_props g_lut_sat_props[7];
+static struct cmn_setting_node g_lut_sat_nodes[7];
+static void *g_lut_sat_ptrs[7];
+
+static struct cmn_setting_prop_rec g_lut_fade_recs[10][8];
+static struct cmn_setting_props g_lut_fade_props[10];
+static struct cmn_setting_node g_lut_fade_nodes[10];
+static void *g_lut_fade_ptrs[10];
 
 static struct cmn_setting_node g_opt_nodes_onoff[6];
 static void *g_ev_opt_ptrs[2]    = { &g_opt_nodes_onoff[0], &g_opt_nodes_onoff[1] };
@@ -354,6 +423,9 @@ static void *g_sfx_mode_ptrs[4]  = {
 static struct cmn_setting_node g_scan_opt_nodes[2];
 static void *g_scan_opt_ptrs[2] = { &g_scan_opt_nodes[0], &g_scan_opt_nodes[1] };
 
+static struct cmn_setting_node g_lut_scan_opt_nodes[2];
+static void *g_lut_scan_opt_ptrs[2] = { &g_lut_scan_opt_nodes[0], &g_lut_scan_opt_nodes[1] };
+
 static struct cmn_setting_node g_vol_nodes[3];
 static void *g_vol_ptrs[3] = { &g_vol_nodes[0], &g_vol_nodes[1], &g_vol_nodes[2] };
 
@@ -369,8 +441,16 @@ static void *g_p2_ptrs[6] = {
     &g_p2_nodes[3], &g_p2_nodes[4], &g_p2_nodes[5]
 };
 
-static struct cmn_setting_node g_page_nodes[2];
-static void *g_tab7_page_ptrs[2] = { &g_page_nodes[0], &g_page_nodes[1] };
+static struct cmn_setting_node g_p3_nodes[6];
+static void *g_p3_ptrs[6] = {
+    &g_p3_nodes[0], &g_p3_nodes[1], &g_p3_nodes[2],
+    &g_p3_nodes[3], &g_p3_nodes[4], &g_p3_nodes[5]
+};
+
+static struct cmn_setting_node g_page_nodes[3];
+static void *g_tab7_page_ptrs[3] = {
+    &g_page_nodes[0], &g_page_nodes[1], &g_page_nodes[2]
+};
 
 static struct cmn_setting_node g_tab7_node;
 
@@ -388,6 +468,33 @@ static void zero_node(struct cmn_setting_node *n, unsigned vptr,
     n->selectable = 1;
     n->physical = -1;
     n->state = 0u;
+}
+
+static void init_seq_opt_table(unsigned node_vptr,
+                               struct cmn_setting_prop_rec (*recs)[8],
+                               struct cmn_setting_props *props,
+                               struct cmn_setting_node *nodes,
+                               void **ptrs,
+                               unsigned count,
+                               uint32_t str_base,
+                               uint32_t guide_id)
+{
+    unsigned i;
+    for (i = 0u; i < count; i++) {
+        uint32_t sid = str_base + i;
+        recs[i][0] = (struct cmn_setting_prop_rec){ 0x00, 0, sid };
+        recs[i][1] = (struct cmn_setting_prop_rec){ 0x01, 0, 0u };
+        recs[i][2] = (struct cmn_setting_prop_rec){ 0x05, 0, 0u };
+        recs[i][3] = (struct cmn_setting_prop_rec){ 0x06, 0, guide_id };
+        recs[i][4] = (struct cmn_setting_prop_rec){ 0x0b, 1, 0u };
+        recs[i][5] = (struct cmn_setting_prop_rec){ 0x0c, 1, 1u };
+        recs[i][6] = (struct cmn_setting_prop_rec){ 0x0f, 1, i };
+        recs[i][7] = (struct cmn_setting_prop_rec){ 0x10, 1, i };
+        props[i].recs = recs[i];
+        props[i].count = 8;
+        zero_node(&nodes[i], node_vptr, NULL, 0, &props[i]);
+        ptrs[i] = &nodes[i];
+    }
 }
 
 static void build_native_tree_nodes(unsigned node_vptr)
@@ -421,26 +528,31 @@ static void build_native_tree_nodes(unsigned node_vptr)
     zero_node(&g_sfx_mode_nodes[3], node_vptr, NULL, 0, &g_opt_sfx_m3_props);
     zero_node(&g_scan_opt_nodes[0], node_vptr, NULL, 0, &g_opt_scan_done_props);
     zero_node(&g_scan_opt_nodes[1], node_vptr, NULL, 0, &g_opt_scan_ok_props);
+    zero_node(&g_lut_scan_opt_nodes[0], node_vptr, NULL, 0, &g_opt_lut_scan_done_props);
+    zero_node(&g_lut_scan_opt_nodes[1], node_vptr, NULL, 0, &g_opt_lut_scan_ok_props);
 
     zero_node(&g_vol_nodes[0], node_vptr, NULL, 0, &g_opt_vol0_props);
     zero_node(&g_vol_nodes[1], node_vptr, NULL, 0, &g_opt_vol1_props);
     zero_node(&g_vol_nodes[2], node_vptr, NULL, 0, &g_opt_vol2_props);
 
-    for (i = 0u; i < A7R3_SFX_MAX_TOTAL; i++) {
-        uint32_t sid = STR_SYN_SFX_ITEM_BASE + i;
-        g_sfx_opt_recs[i][0] = (struct cmn_setting_prop_rec){ 0x00, 0, sid };
-        g_sfx_opt_recs[i][1] = (struct cmn_setting_prop_rec){ 0x01, 0, 0u };
-        g_sfx_opt_recs[i][2] = (struct cmn_setting_prop_rec){ 0x05, 0, 0u };
-        g_sfx_opt_recs[i][3] = (struct cmn_setting_prop_rec){ 0x06, 0, STR_SYN_SFX_SEL_G };
-        g_sfx_opt_recs[i][4] = (struct cmn_setting_prop_rec){ 0x0b, 1, 0u };
-        g_sfx_opt_recs[i][5] = (struct cmn_setting_prop_rec){ 0x0c, 1, 1u };
-        g_sfx_opt_recs[i][6] = (struct cmn_setting_prop_rec){ 0x0f, 1, i };
-        g_sfx_opt_recs[i][7] = (struct cmn_setting_prop_rec){ 0x10, 1, i };
-        g_sfx_opt_props[i].recs = g_sfx_opt_recs[i];
-        g_sfx_opt_props[i].count = 8;
-        zero_node(&g_sfx_opt_nodes[i], node_vptr, NULL, 0, &g_sfx_opt_props[i]);
-        g_sfx_opt_ptrs[i] = &g_sfx_opt_nodes[i];
-    }
+    init_seq_opt_table(node_vptr, g_sfx_opt_recs, g_sfx_opt_props,
+                       g_sfx_opt_nodes, g_sfx_opt_ptrs,
+                       A7R3_SFX_MAX_TOTAL, STR_SYN_SFX_ITEM_BASE, STR_SYN_SFX_SEL_G);
+    init_seq_opt_table(node_vptr, g_lut_opt_recs, g_lut_opt_props,
+                       g_lut_opt_nodes, g_lut_opt_ptrs,
+                       A7R3_LUT_MAX_TOTAL, STR_SYN_LUT_ITEM_BASE, STR_SYN_LUT_SEL_G);
+    init_seq_opt_table(node_vptr, g_lut_str_recs, g_lut_str_props,
+                       g_lut_str_nodes, g_lut_str_ptrs,
+                       10u, STR_SYN_LUT_STR_BASE, STR_SYN_LUT_STR_G);
+    init_seq_opt_table(node_vptr, g_lut_con_recs, g_lut_con_props,
+                       g_lut_con_nodes, g_lut_con_ptrs,
+                       7u, STR_SYN_LUT_LVL_BASE, STR_SYN_LUT_CON_G);
+    init_seq_opt_table(node_vptr, g_lut_sat_recs, g_lut_sat_props,
+                       g_lut_sat_nodes, g_lut_sat_ptrs,
+                       7u, STR_SYN_LUT_LVL_BASE, STR_SYN_LUT_SAT_G);
+    init_seq_opt_table(node_vptr, g_lut_fade_recs, g_lut_fade_props,
+                       g_lut_fade_nodes, g_lut_fade_ptrs,
+                       10u, STR_SYN_LUT_FADE_BASE, STR_SYN_LUT_FADE_G);
 
     zero_node(&g_p1_nodes[0], node_vptr, g_ev_opt_ptrs,   2, &g_p1_ev_props);
     zero_node(&g_p1_nodes[1], node_vptr, g_dh_opt_ptrs,   2, &g_p1_dual_props);
@@ -456,10 +568,18 @@ static void build_native_tree_nodes(unsigned node_vptr)
     zero_node(&g_p2_nodes[4], node_vptr, g_mstyle_ptrs,   3,                  &g_p2_mstyle_props);
     zero_node(&g_p2_nodes[5], node_vptr, NULL,            0,                  &g_p2_rst_props);
 
+    zero_node(&g_p3_nodes[0], node_vptr, g_lut_opt_ptrs,      A7R3_LUT_MAX_TOTAL, &g_p3_lut_sel_props);
+    zero_node(&g_p3_nodes[1], node_vptr, g_lut_str_ptrs,      10,                 &g_p3_lut_str_props);
+    zero_node(&g_p3_nodes[2], node_vptr, g_lut_con_ptrs,      7,                  &g_p3_lut_con_props);
+    zero_node(&g_p3_nodes[3], node_vptr, g_lut_sat_ptrs,      7,                  &g_p3_lut_sat_props);
+    zero_node(&g_p3_nodes[4], node_vptr, g_lut_fade_ptrs,     10,                 &g_p3_lut_fade_props);
+    zero_node(&g_p3_nodes[5], node_vptr, g_lut_scan_opt_ptrs, 2,                  &g_p3_lut_scan_props);
+
     zero_node(&g_page_nodes[0], node_vptr, g_p1_ptrs, 6, &g_page1_props);
     zero_node(&g_page_nodes[1], node_vptr, g_p2_ptrs, 6, &g_page2_props);
+    zero_node(&g_page_nodes[2], node_vptr, g_p3_ptrs, 6, &g_page3_props);
 
-    zero_node(&g_tab7_node, node_vptr, g_tab7_page_ptrs, 2, &g_tab7_props);
+    zero_node(&g_tab7_node, node_vptr, g_tab7_page_ptrs, 3, &g_tab7_props);
 }
 
 /* =========================================================================
@@ -516,13 +636,59 @@ static void format_scan_strings(int cnt)
     }
 }
 
+static void format_lut_scan_strings(int cnt)
+{
+    unsigned ucnt = (cnt <= 0) ? 0u : (unsigned)cnt;
+    unsigned pos;
+
+    if (!a7r3_lut_is_ready()) {
+        append_cstr(g_lut_scan_row_msg, 0u, (unsigned)sizeof(g_lut_scan_row_msg), "未就绪");
+        append_cstr(g_lut_scan_popup_msg, 0u, (unsigned)sizeof(g_lut_scan_popup_msg), "未加载 a7r3_fl4.ko 内核模块");
+        return;
+    }
+
+    pos = append_uint(g_lut_scan_row_msg, 0u, (unsigned)sizeof(g_lut_scan_row_msg), ucnt);
+    append_cstr(g_lut_scan_row_msg, pos, (unsigned)sizeof(g_lut_scan_row_msg), " 个LUT");
+
+    if (cnt > 0) {
+        pos = append_cstr(g_lut_scan_popup_msg, 0u, (unsigned)sizeof(g_lut_scan_popup_msg), "加载成功！共 ");
+        pos = append_uint(g_lut_scan_popup_msg, pos, (unsigned)sizeof(g_lut_scan_popup_msg), ucnt);
+        append_cstr(g_lut_scan_popup_msg, pos, (unsigned)sizeof(g_lut_scan_popup_msg), " 个 LUT");
+    } else {
+        append_cstr(g_lut_scan_popup_msg, 0u, (unsigned)sizeof(g_lut_scan_popup_msg), "未找到有效 LUT 包 (/LUT/)");
+    }
+}
+
 static const char *lookup_synthetic_utf8(unsigned res_id)
 {
+    static const char *const lut_str_labels[10] = {
+        "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"
+    };
+    static const char *const lut_lvl_labels[7] = {
+        "-6", "-4", "-2", "0", "+2", "+4", "+6"
+    };
+    static const char *const lut_fade_labels[10] = {
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
+    };
+
     if (res_id >= STR_SYN_SFX_ITEM_BASE &&
         res_id < STR_SYN_SFX_ITEM_BASE + A7R3_SFX_MAX_TOTAL) {
         int idx = (int)(res_id - STR_SYN_SFX_ITEM_BASE);
         return a7r3_shutter_sfx_name(idx);
     }
+    if (res_id >= STR_SYN_LUT_ITEM_BASE &&
+        res_id < STR_SYN_LUT_ITEM_BASE + A7R3_LUT_MAX_TOTAL) {
+        int idx = (int)(res_id - STR_SYN_LUT_ITEM_BASE);
+        if (idx >= a7r3_lut_count())
+            return "未找到LUT(点此重扫)";
+        return a7r3_lut_get_name(idx);
+    }
+    if (res_id >= STR_SYN_LUT_STR_BASE && res_id < STR_SYN_LUT_STR_BASE + 10u)
+        return lut_str_labels[res_id - STR_SYN_LUT_STR_BASE];
+    if (res_id >= STR_SYN_LUT_LVL_BASE && res_id < STR_SYN_LUT_LVL_BASE + 7u)
+        return lut_lvl_labels[res_id - STR_SYN_LUT_LVL_BASE];
+    if (res_id >= STR_SYN_LUT_FADE_BASE && res_id < STR_SYN_LUT_FADE_BASE + 10u)
+        return lut_fade_labels[res_id - STR_SYN_LUT_FADE_BASE];
 
     switch (res_id) {
     case STR_SYN_TAB_TITLE:   return "拓展菜单";
@@ -554,12 +720,10 @@ static const char *lookup_synthetic_utf8(unsigned res_id)
     case STR_SYN_SFX_SCAN_T:  return "刷新SD卡音效列表";
     case STR_SYN_SFX_SCAN_G:  return "重新扫描卡1/卡2 /SHUTTER_SFX/ 下的 PCM WAV 文件";
     case STR_SYN_SFX_SCAN_DONE: {
-        int in_popup = g_scan_popup_opening;
-        if (!in_popup && g_last_mlt &&
-            a7r3_pm_readable(g_last_mlt, VU2_POPUP_OPEN_FLAG_OFF + 4u) &&
-            *((const uint8_t *)g_last_mlt + VU2_POPUP_OPEN_FLAG_OFF) == 1u) {
-            in_popup = 1;
-        }
+        int in_popup = g_scan_popup_opening ||
+            (g_last_mlt &&
+             a7r3_pm_readable(g_last_mlt, VU2_POPUP_OPEN_FLAG_OFF + 4u) &&
+             *((const uint8_t *)g_last_mlt + VU2_POPUP_OPEN_FLAG_OFF) == 1u);
         if (in_popup) {
             if (g_scan_popup_msg[0] == '\0')
                 format_scan_strings(a7r3_shutter_sfx_sd_count());
@@ -569,6 +733,36 @@ static const char *lookup_synthetic_utf8(unsigned res_id)
         return g_scan_row_msg;
     }
     case STR_SYN_SFX_SCAN_OK: return "确定";
+    case STR_SYN_LUT_SCAN_DONE: {
+        int cnt = a7r3_lut_count() - 1;
+        int in_popup = g_scan_popup_opening ||
+            (g_last_mlt &&
+             a7r3_pm_readable(g_last_mlt, VU2_POPUP_OPEN_FLAG_OFF + 4u) &&
+             *((const uint8_t *)g_last_mlt + VU2_POPUP_OPEN_FLAG_OFF) == 1u);
+        format_lut_scan_strings(cnt);
+        return in_popup ? g_lut_scan_popup_msg : g_lut_scan_row_msg;
+    }
+    case STR_SYN_LUT_SCAN_OK: return "确定";
+    case STR_SYN_LUT_SEL_T:   return "自定义 LUT 风格";
+    case STR_SYN_LUT_SEL_G:
+        return a7r3_lut_is_ready()
+            ? "在取景与直出JPEG实时应用 SD 卡 /LUT/ 或 /ZVC/ 滤镜包"
+            : "未加载 a7r3_fl4.ko 内核模块，当前不可用";
+    case STR_SYN_LUT_STR_T:   return "LUT 强度";
+    case STR_SYN_LUT_STR_G:
+        return a7r3_lut_is_ready() ? "调整当前 LUT 与原厂色彩的混合强度 (10%-100%)" : "未加载 a7r3_fl4.ko 内核模块，当前不可用";
+    case STR_SYN_LUT_CON_T:   return "LUT 对比度";
+    case STR_SYN_LUT_CON_G:
+        return a7r3_lut_is_ready() ? "调整 LUT 色调对比度微调 (-6 至 +6)" : "未加载 a7r3_fl4.ko 内核模块，当前不可用";
+    case STR_SYN_LUT_SAT_T:   return "LUT 饱和度";
+    case STR_SYN_LUT_SAT_G:
+        return a7r3_lut_is_ready() ? "调整 LUT 色彩饱和度微调 (-6 至 +6)" : "未加载 a7r3_fl4.ko 内核模块，当前不可用";
+    case STR_SYN_LUT_FADE_T:  return "LUT 褪色";
+    case STR_SYN_LUT_FADE_G:
+        return a7r3_lut_is_ready() ? "提升暗部黑位营造胶片褪色感 (0 至 9)" : "未加载 a7r3_fl4.ko 内核模块，当前不可用";
+    case STR_SYN_LUT_SCAN_T:  return "刷新SD卡LUT包";
+    case STR_SYN_LUT_SCAN_G:
+        return a7r3_lut_is_ready() ? "扫描卡1/卡2 /LUT/ 与 /ZVC/ 目录下的 LUT 滤镜包" : "未加载 a7r3_fl4.ko 内核模块，当前不可用";
     case STR_SYN_MASK_T:            return "实时取景画幅遮罩";
     case STR_SYN_MASK_G:            return "在实时取景画面叠加 4:3、1:1 或 2.35:1 构图遮罩";
     case STR_SYN_MASK_43:           return "4:3";
@@ -593,10 +787,15 @@ static int tab7_popup_open_hook(void *popup, void *open_info, void *node)
 {
     a7r3_log_hex("SDK_TAB7_POPUP_HIT=",
                  (unsigned long)(node == &g_p2_nodes[2] ? 2u : (node == &g_p2_nodes[0] ? 1u : 0u)));
-    if (node == &g_p2_nodes[2]) {
-        int cnt = a7r3_shutter_sfx_rescan_sd_sync();
+    if (node == &g_p2_nodes[2] || node == &g_p3_nodes[5]) {
         int rc;
-        format_scan_strings(cnt);
+        if (node == &g_p2_nodes[2]) {
+            int cnt = a7r3_shutter_sfx_rescan_sd_sync();
+            format_scan_strings(cnt);
+        } else {
+            int cnt = a7r3_lut_rescan_sd_sync();
+            format_lut_scan_strings(cnt);
+        }
         g_scan_popup_opening = 1;
         a7r3_dsb();
         rc = g_real_popup_open(popup, open_info, node);
@@ -608,13 +807,17 @@ static int tab7_popup_open_hook(void *popup, void *open_info, void *node)
         int cnt = a7r3_shutter_sfx_rescan_sd_sync();
         format_scan_strings(cnt);
     }
+    if (node == &g_p3_nodes[0] && a7r3_lut_count() <= 1) {
+        int cnt = a7r3_lut_rescan_sd_sync();
+        format_lut_scan_strings(cnt);
+    }
     return g_real_popup_open(popup, open_info, node);
 }
 
 __attribute__((noinline))
 static void tab7_text_setstr_hook(void *sprite, unsigned res_id)
 {
-    if (res_id >= STR_SYN_BASE && res_id <= 0x7f0100ffu && g_real_text_setstr_cstr) {
+    if (res_id >= STR_SYN_BASE && res_id <= 0x7f0101ffu && g_real_text_setstr_cstr) {
         const char *utf8 = lookup_synthetic_utf8(res_id);
         if (utf8) {
             g_text_hits++;
@@ -690,6 +893,11 @@ static int is_ext_proc(int proc_id)
     return proc_id >= PROC_ID_EXT_BASE && proc_id <= PROC_ID_EXT_MAX;
 }
 
+static int is_lut_proc(int proc_id)
+{
+    return proc_id >= PROC_ID_EXT_LUT_SELECT && proc_id <= PROC_ID_EXT_LUT_RESCAN;
+}
+
 __attribute__((noinline))
 static int mgr_get_value_hook(void *mgr, int proc_id, int *out_val)
 {
@@ -727,6 +935,24 @@ static int mgr_get_value_hook(void *mgr, int proc_id, int *out_val)
             return 1;
         case PROC_ID_EXT_FRAME_MASK_STYLE:
             *out_val = a7r3_frame_mask_get_style();
+            return 1;
+        case PROC_ID_EXT_LUT_SELECT:
+            *out_val = a7r3_lut_get_selected();
+            return 1;
+        case PROC_ID_EXT_LUT_STRENGTH:
+            *out_val = a7r3_lut_get_strength();
+            return 1;
+        case PROC_ID_EXT_LUT_CONTRAST:
+            *out_val = a7r3_lut_get_contrast();
+            return 1;
+        case PROC_ID_EXT_LUT_SAT:
+            *out_val = a7r3_lut_get_sat();
+            return 1;
+        case PROC_ID_EXT_LUT_FADE:
+            *out_val = a7r3_lut_get_fade();
+            return 1;
+        case PROC_ID_EXT_LUT_RESCAN:
+            *out_val = 0;
             return 1;
         default:
             *out_val = 0;
@@ -778,6 +1004,29 @@ static int mgr_set_value_hook(void *mgr, int proc_id, int val)
         case PROC_ID_EXT_FRAME_MASK_STYLE:
             a7r3_frame_mask_set_style(val);
             return 1;
+        case PROC_ID_EXT_LUT_SELECT:
+            if (val >= a7r3_lut_count()) {
+                int cnt = a7r3_lut_rescan_sd_sync();
+                format_lut_scan_strings(cnt);
+                a7r3_lut_select(0);
+            } else {
+                a7r3_lut_select(val);
+            }
+            return 1;
+        case PROC_ID_EXT_LUT_STRENGTH:
+            a7r3_lut_set_strength(val);
+            return 1;
+        case PROC_ID_EXT_LUT_CONTRAST:
+            a7r3_lut_set_contrast(val);
+            return 1;
+        case PROC_ID_EXT_LUT_SAT:
+            a7r3_lut_set_sat(val);
+            return 1;
+        case PROC_ID_EXT_LUT_FADE:
+            a7r3_lut_set_fade(val);
+            return 1;
+        case PROC_ID_EXT_LUT_RESCAN:
+            return 1;
         default:
             return 1;
         }
@@ -790,6 +1039,8 @@ static int mgr_is_grayout_hook(void *mgr, int proc_id)
 {
     if (proc_id == PROC_ID_EXT_DUAL_HUD && !a7r3_dual_hud_has_payload())
         return 1;
+    if (is_lut_proc(proc_id) && !a7r3_lut_is_ready())
+        return 1;
     if (is_ext_proc(proc_id))
         return 0;
     return g_real_is_grayout(mgr, proc_id);
@@ -799,6 +1050,8 @@ __attribute__((noinline))
 static int mgr_is_grayout_val_hook(void *mgr, int proc_id, int val)
 {
     if (proc_id == PROC_ID_EXT_DUAL_HUD && !a7r3_dual_hud_has_payload())
+        return 1;
+    if (is_lut_proc(proc_id) && !a7r3_lut_is_ready())
         return 1;
     if (is_ext_proc(proc_id))
         return 0;
@@ -818,6 +1071,11 @@ static int mgr_is_disable_val_hook(void *mgr, int proc_id, int val)
 {
     if (proc_id == PROC_ID_EXT_SFX_SELECT) {
         int cnt = a7r3_shutter_sfx_count();
+        int vis = (cnt < 2) ? 2 : cnt;
+        return (val >= 0 && val < vis) ? 0 : 1;
+    }
+    if (proc_id == PROC_ID_EXT_LUT_SELECT) {
+        int cnt = a7r3_lut_count();
         int vis = (cnt < 2) ? 2 : cnt;
         return (val >= 0 && val < vis) ? 0 : 1;
     }
@@ -846,6 +1104,7 @@ static int mgr_exec_hook(void *mgr, int proc_id)
             a7r3_menu_touch_set_enabled(0);
             a7r3_frame_mask_set_ratio(0);
             a7r3_frame_mask_set_style(0);
+            a7r3_lut_reset();
             a7r3_shutter_sfx_reset();
             return 1;
         default:
