@@ -461,7 +461,7 @@ def parse_map_rx_base(maps_text: str, suffix: str) -> int | None:
     return None
 
 
-def get_verified_im_pid(sh, force: bool = False) -> int:
+def get_verified_im_pid(sh, force: bool = False, require_pid_158: bool = True) -> int:
     raw = sh("/bin/busybox pidof im.elf").strip()
     tokens = [tok for tok in raw.split() if tok.isdigit()]
     if len(tokens) != 1:
@@ -472,7 +472,7 @@ def get_verified_im_pid(sh, force: bool = False) -> int:
     comm = sh(f"/bin/busybox cat /proc/{pid}/comm 2>/dev/null || true").strip()
     if comm != "im.elf":
         raise RuntimeError(f"/proc/{pid}/comm 校验失败: 期望 'im.elf'，实际 {comm!r}")
-    if pid != 158 and not force:
+    if pid != 158 and not force and require_pid_158:
         raise RuntimeError(
             f"非预期的 im.elf PID={pid} (A7R3 v3.10 常规启动应为 158)，如需跳过请传 --force"
         )

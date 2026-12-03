@@ -23,6 +23,7 @@ from env_config import load_local_env  # noqa: E402
 
 load_local_env(SDK_DIR)
 
+from camera_recon import run_recon, run_verify_nflasha15  # noqa: E402
 from deploy_ram import (  # noqa: E402
     MAX_SO_BYTES,
     SenserPlatformBackend,
@@ -130,11 +131,11 @@ def open_service_session(force: bool = False, on_wait_senser=None):
         raise
 
 
-def get_im_pid(sh, force: bool = False) -> int:
+def get_im_pid(sh, force: bool = False, require_pid_158: bool = True) -> int:
     last_err: Exception | None = None
     for _ in range(3):
         try:
-            return get_verified_im_pid(sh, force=force)
+            return get_verified_im_pid(sh, force=force, require_pid_158=require_pid_158)
         except Exception as exc:
             last_err = exc
             time.sleep(0.3)
@@ -421,6 +422,27 @@ def action_status(force: bool = False) -> int:
         tail = "\n".join(full_log.splitlines()[-20:])
         print("\n--- 最近日志 (tail 20) ---")
         print(tail)
+        return 0
+    finally:
+        driver_ctx.__exit__(None, None, None)
+
+
+def action_recon(force: bool = False, md5_parts: bool = False, verify_nflasha15: bool = False) -> int:
+    """Read-only recon of partitions / mount flags / boot chain. Writes nothing on the camera."""
+    driver_ctx, _, sh = open_service_session(force=force)
+    try:
+        # Read-only: still requires a unique im.elf with comm == "im.elf", but not PID == 158.
+        pid = get_im_pid(sh, force=force, require_pid_158=False)
+        print(f"[+] 相机已连接，主进程 im.elf PID={pid}")
+        if verify_nflasha15:
+            print("[*] 只读验证 /dev/nflasha15（不挂载、不卸载、不写入）...")
+            out_path, cam_md5 = run_verify_nflasha15(sh, SDK_DIR / "build")
+            print(f"[+] 验证报告: {out_path}")
+            print(f"[+] 相机侧 nflasha15 md5: {cam_md5 or '未能解析，请查看报告'}")
+            return 0 if cam_md5 else 1
+        print("[*] 只读偵察开始（白名单命令，不向相机写入任何内容）...")
+        out_path = run_recon(sh, pid, md5_parts=md5_parts, out_dir=SDK_DIR / "build")
+        print(f"[+] 偵察完成，报告已保存到: {out_path}")
         return 0
     finally:
         driver_ctx.__exit__(None, None, None)
@@ -904,6 +926,7 @@ def main() -> int:
             "check",
             "gen-payload",
             "init-camera",
+            "recon",
         ),
         help="可选直接执行的子命令；不填则进入交互式菜单",
     )
@@ -911,6 +934,16 @@ def main() -> int:
         "--from-camera",
         action="store_true",
         help="配合 gen-payload 使用：直接从已连接相机只读读取 viewStlrec.uxc",
+    )
+    ap.add_argument(
+        "--md5-parts",
+        action="store_true",
+        help="配合 recon 使用：额外对 /dev/mtdblockN 做只读 md5sum（较慢，默认关闭）",
+    )
+    ap.add_argument(
+        "--verify-nflasha15",
+        action="store_true",
+        help="配合 recon 使用：只读校验 /dev/nflasha15 的 md5（不挂载、不写入）",
     )
     ap.add_argument(
         "--rebuild",
@@ -969,6 +1002,8 @@ def main() -> int:
             return action_gen_payload(from_camera=args.from_camera, force=args.force)
         if args.action == "init-camera":
             return action_init_camera(force=args.force)
+        if args.action == "recon":
+            return action_recon(force=args.force, md5_parts=args.md5_parts, verify_nflasha15=args.verify_nflasha15)
     except KeyboardInterrupt:
         print("\n[!] 操作已被用户中断。")
         return 130

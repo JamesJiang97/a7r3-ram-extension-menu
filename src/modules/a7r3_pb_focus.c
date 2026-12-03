@@ -96,6 +96,7 @@ static get_disp_type_fn g_real_get_disp_type;
 
 static volatile int g_pb_installed;
 static volatile int g_pb_enabled;
+static volatile int g_pb_mode;
 static volatile int g_in_still_pb;
 static volatile int g_pb_disp_mode;
 static volatile int g_pb_group_type;
@@ -753,6 +754,7 @@ void a7r3_pb_focus_remove(void)
 
     a7r3_input_set_nonnative_cb(NULL);
     g_pb_enabled = 0;
+    g_pb_mode = 0;
     g_in_still_pb = 0;
     g_focus_valid = 0;
     a7r3_dsb();
@@ -800,16 +802,30 @@ void a7r3_pb_focus_remove(void)
     a7r3_log_hex("SDK_PB_RESTORED=", 1UL);
 }
 
+void a7r3_pb_focus_set_mode(int mode)
+{
+    if (mode < 0)
+        mode = 0;
+    if (mode > 2)
+        mode = 2;
+    if (mode == g_pb_mode)
+        return;
+    g_pb_mode = mode;
+    g_pb_enabled = (mode != 0);
+    a7r3_dsb();
+    if (mode == 0)
+        a7r3_fb_pb_box_hide();
+    a7r3_log_hex("SDK_PB_FOCUS=", (unsigned long)mode);
+}
+
+int a7r3_pb_focus_get_mode(void)
+{
+    return g_pb_mode;
+}
+
 void a7r3_pb_focus_set_enabled(int enable)
 {
-    int on = enable ? 1 : 0;
-    if (on == g_pb_enabled)
-        return;
-    g_pb_enabled = on;
-    a7r3_dsb();
-    if (!on)
-        a7r3_fb_pb_box_hide();
-    a7r3_log_hex("SDK_PB_FOCUS=", (unsigned long)on);
+    a7r3_pb_focus_set_mode(enable ? 2 : 0);
 }
 
 int a7r3_pb_focus_get_enabled(void)
@@ -833,6 +849,23 @@ int a7r3_pb_focus_allow_stamp(void)
     if (enl != 0u || mov != 0u)
         return 0;
     if (g_pb_disp_mode == 2 || g_pb_group_type == 2)
+        return 0;
+    return 1;
+}
+
+int a7r3_pb_focus_in_playback(void)
+{
+    unsigned st;
+    uint8_t enl;
+    if (!g_pb_installed || !g_vu2_base)
+        return 0;
+    if (!a7r3_pm_readable((const void *)(g_vu2_base + VU2_CUR_PB_BASE_OFF), 4u))
+        return 0;
+    st  = *(const volatile unsigned *)(g_vu2_base + VU2_CUR_PB_BASE_OFF);
+    enl = *(const volatile uint8_t *)(g_vu2_base + VU2_ENLARGE_OPEN_OFF);
+    if ((st & VU2_PB_BASE_MASK) != VU2_PB_BASE_SINGLE)
+        return 0;
+    if (enl != 0u)
         return 0;
     return 1;
 }
@@ -919,8 +952,12 @@ void a7r3_pb_focus_tick(int md3_open)
         g_focus_valid = 0;
 
     want = !md3_open && a7r3_pb_focus_allow_stamp();
-    if (want)
-        a7r3_fb_pb_box_show(g_osd_cx, g_osd_cy, 18, 18);
-    else
+    if (want) {
+        if (g_pb_mode == 1)
+            a7r3_fb_pb_box_show(g_osd_cx, g_osd_cy, 9, 9, 1);
+        else
+            a7r3_fb_pb_box_show(g_osd_cx, g_osd_cy, 18, 18, 0);
+    } else {
         a7r3_fb_pb_box_hide();
+    }
 }

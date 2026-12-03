@@ -92,6 +92,8 @@
 #define STR_SYN_SFX_MODE_BOTH     0x7f01001cu
 #define STR_SYN_SFX_SCAN_DONE     0x7f01001du
 #define STR_SYN_SFX_SCAN_OK       0x7f01001eu
+#define STR_SYN_PB_SMALL          0x7f01001fu
+#define STR_SYN_PB_LARGE          0x7f010020u
 #define STR_SYN_SFX_ITEM_BASE     0x7f010080u
 
 /* Exact 40-byte A7R3 CmnViewSettingNode layout */
@@ -267,10 +269,13 @@ DECL_OPT_REC(g_opt_on_ev,   SONY_STR_ON,  STR_SYN_EV_SHIELD_G, SONY_ICON_ON,  SO
 DECL_OPT_REC(g_opt_off_ev,  SONY_STR_OFF, STR_SYN_EV_SHIELD_G, SONY_ICON_OFF, SONY_STAT_OFF, 1u)
 DECL_OPT_REC(g_opt_on_dh,   SONY_STR_ON,  STR_SYN_DUAL_HUD_G,  SONY_ICON_ON,  SONY_STAT_ON,  0u)
 DECL_OPT_REC(g_opt_off_dh,  SONY_STR_OFF, STR_SYN_DUAL_HUD_G,  SONY_ICON_OFF, SONY_STAT_OFF, 1u)
-DECL_OPT_REC(g_opt_on_pb,   SONY_STR_ON,  STR_SYN_PB_FOCUS_G,  SONY_ICON_ON,  SONY_STAT_ON,  0u)
-DECL_OPT_REC(g_opt_off_pb,  SONY_STR_OFF, STR_SYN_PB_FOCUS_G,  SONY_ICON_OFF, SONY_STAT_OFF, 1u)
 DECL_OPT_REC(g_opt_on_tch,  SONY_STR_ON,  STR_SYN_TOUCH_G,     SONY_ICON_ON,  SONY_STAT_ON,  0u)
 DECL_OPT_REC(g_opt_off_tch, SONY_STR_OFF, STR_SYN_TOUCH_G,     SONY_ICON_OFF, SONY_STAT_OFF, 1u)
+
+/* Playback focus reticle style options (0=Off, 1=Small, 2=Large) */
+DECL_OPT_REC(g_opt_pb_m0, STR_SYN_SFX_MODE_OFF, STR_SYN_PB_FOCUS_G, 0u, 0u, 0u)
+DECL_OPT_REC(g_opt_pb_m1, STR_SYN_PB_SMALL,     STR_SYN_PB_FOCUS_G, 0u, 0u, 1u)
+DECL_OPT_REC(g_opt_pb_m2, STR_SYN_PB_LARGE,     STR_SYN_PB_FOCUS_G, 0u, 0u, 2u)
 
 /* Shutter SFX mode options (0=Off, 1=Mech, 2=EShut, 3=Both) */
 DECL_OPT_REC(g_opt_sfx_m0, STR_SYN_SFX_MODE_OFF,   STR_SYN_SFX_EN_G, 0u, 0u, A7R3_SFX_MODE_OFF)
@@ -293,11 +298,15 @@ static struct cmn_setting_props g_sfx_opt_props[A7R3_SFX_MAX_TOTAL];
 static struct cmn_setting_node g_sfx_opt_nodes[A7R3_SFX_MAX_TOTAL];
 static void *g_sfx_opt_ptrs[A7R3_SFX_MAX_TOTAL];
 
-static struct cmn_setting_node g_opt_nodes_onoff[8];
+static struct cmn_setting_node g_opt_nodes_onoff[6];
 static void *g_ev_opt_ptrs[2]    = { &g_opt_nodes_onoff[0], &g_opt_nodes_onoff[1] };
 static void *g_dh_opt_ptrs[2]    = { &g_opt_nodes_onoff[2], &g_opt_nodes_onoff[3] };
-static void *g_pb_opt_ptrs[2]    = { &g_opt_nodes_onoff[4], &g_opt_nodes_onoff[5] };
-static void *g_tch_opt_ptrs[2]   = { &g_opt_nodes_onoff[6], &g_opt_nodes_onoff[7] };
+static void *g_tch_opt_ptrs[2]   = { &g_opt_nodes_onoff[4], &g_opt_nodes_onoff[5] };
+
+static struct cmn_setting_node g_pb_mode_nodes[3];
+static void *g_pb_mode_ptrs[3]   = {
+    &g_pb_mode_nodes[0], &g_pb_mode_nodes[1], &g_pb_mode_nodes[2]
+};
 
 static struct cmn_setting_node g_sfx_mode_nodes[4];
 static void *g_sfx_mode_ptrs[4]  = {
@@ -346,15 +355,18 @@ static void zero_node(struct cmn_setting_node *n, unsigned vptr,
 static void build_native_tree_nodes(unsigned node_vptr)
 {
     unsigned i;
-    static const struct cmn_setting_props *const onoff_props[8] = {
+    static const struct cmn_setting_props *const onoff_props[6] = {
         &g_opt_on_ev_props,  &g_opt_off_ev_props,
         &g_opt_on_dh_props,  &g_opt_off_dh_props,
-        &g_opt_on_pb_props,  &g_opt_off_pb_props,
         &g_opt_on_tch_props, &g_opt_off_tch_props,
     };
 
-    for (i = 0u; i < 8u; i++)
+    for (i = 0u; i < 6u; i++)
         zero_node(&g_opt_nodes_onoff[i], node_vptr, NULL, 0, onoff_props[i]);
+
+    zero_node(&g_pb_mode_nodes[0], node_vptr, NULL, 0, &g_opt_pb_m0_props);
+    zero_node(&g_pb_mode_nodes[1], node_vptr, NULL, 0, &g_opt_pb_m1_props);
+    zero_node(&g_pb_mode_nodes[2], node_vptr, NULL, 0, &g_opt_pb_m2_props);
 
     zero_node(&g_sfx_mode_nodes[0], node_vptr, NULL, 0, &g_opt_sfx_m0_props);
     zero_node(&g_sfx_mode_nodes[1], node_vptr, NULL, 0, &g_opt_sfx_m1_props);
@@ -385,7 +397,7 @@ static void build_native_tree_nodes(unsigned node_vptr)
 
     zero_node(&g_p1_nodes[0], node_vptr, g_ev_opt_ptrs,   2, &g_p1_ev_props);
     zero_node(&g_p1_nodes[1], node_vptr, g_dh_opt_ptrs,   2, &g_p1_dual_props);
-    zero_node(&g_p1_nodes[2], node_vptr, g_pb_opt_ptrs,   2, &g_p1_pb_props);
+    zero_node(&g_p1_nodes[2], node_vptr, g_pb_mode_ptrs,  3, &g_p1_pb_props);
     zero_node(&g_p1_nodes[3], node_vptr, g_tch_opt_ptrs,  2, &g_p1_tch_props);
     zero_node(&g_p1_nodes[4], node_vptr, g_sfx_mode_ptrs, 4, &g_p1_sfx_props);
     zero_node(&g_p1_nodes[5], node_vptr, g_vol_ptrs,      3, &g_p1_vol_props);
@@ -474,6 +486,8 @@ static const char *lookup_synthetic_utf8(unsigned res_id)
             : "未加载运行期双显载荷，当前为透传模式";
     case STR_SYN_PB_FOCUS_T:  return "相册显示焦点位置";
     case STR_SYN_PB_FOCUS_G:  return "回放照片时在画面上叠加标注对焦点位置";
+    case STR_SYN_PB_SMALL:    return "小";
+    case STR_SYN_PB_LARGE:    return "大";
     case STR_SYN_TOUCH_T:     return "菜单触摸控制";
     case STR_SYN_TOUCH_G:     return "开启后支持触摸原生菜单大类、翻页、列表、弹窗与白平衡";
     case STR_SYN_SFX_EN_T:    return "快门自定义音效";
@@ -632,7 +646,7 @@ static int mgr_get_value_hook(void *mgr, int proc_id, int *out_val)
             *out_val = a7r3_dual_hud_get_enabled() ? 0 : 1;
             return 1;
         case PROC_ID_EXT_PB_FOCUS:
-            *out_val = a7r3_pb_focus_get_enabled() ? 0 : 1;
+            *out_val = a7r3_pb_focus_get_mode();
             return 1;
         case PROC_ID_EXT_MENU_TOUCH:
             *out_val = a7r3_menu_touch_get_enabled() ? 0 : 1;
@@ -671,7 +685,7 @@ static int mgr_set_value_hook(void *mgr, int proc_id, int val)
             a7r3_dual_hud_set_enabled(val == 0 ? 1 : 0);
             return 1;
         case PROC_ID_EXT_PB_FOCUS:
-            a7r3_pb_focus_set_enabled(val == 0 ? 1 : 0);
+            a7r3_pb_focus_set_mode(val);
             return 1;
         case PROC_ID_EXT_MENU_TOUCH:
             a7r3_menu_touch_set_enabled(val == 0 ? 1 : 0);
@@ -757,7 +771,7 @@ static int mgr_exec_hook(void *mgr, int proc_id)
         case PROC_ID_EXT_RESET_ALL:
             a7r3_input_set_ev_dial_shield(0);
             a7r3_dual_hud_set_enabled(0);
-            a7r3_pb_focus_set_enabled(0);
+            a7r3_pb_focus_set_mode(0);
             a7r3_menu_touch_set_enabled(0);
             a7r3_shutter_sfx_reset();
             return 1;

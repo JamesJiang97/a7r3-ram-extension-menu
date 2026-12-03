@@ -1317,6 +1317,98 @@ static void *sfx_worker(void *arg)
     return NULL;
 }
 
+/* Read a whole file from the first mounted SD card that has it (mmc devices only; never the
+ * internal nflash). rel_path is relative to the drive root, e.g. "A7R3EXT\\DUALHUD.BIN".
+ * Returns the byte count (> 0) or -1. Needs a7r3_shutter_sfx_install() to have resolved the fsys symbols. */
+static int sfx_read_sd_file_on_drive(char drive, const char *rel_path, uint8_t *buf, unsigned cap)
+{
+    void *drv = NULL;
+    int mutex_id = 0;
+    uint8_t fs_type = 0;
+    const char *dev_name;
+    char path[64];
+    unsigned total = 0;
+
+    if (acquire_drive(drive, &drv, &mutex_id, &fs_type) != 0)
+        return -1;
+
+    dev_name = (const char *)drv + 0x954;
+    if (!a7r3_pm_readable(dev_name, 8u) || !a7r3_bytes_eq(dev_name, "/dev/mmc", 8u)) {
+        g_fsys_unlock_dev(mutex_id);
+        return -1;
+    }
+
+    if (fs_type != 0x10u) {
+        char pf = *((const char *)drv + 0x0a);
+        void *ctx = *(void *const *)((const uint8_t *)drv + 0x250);
+        void *fp;
+
+        if (pf < 'A' || pf > 'Z')
+            pf = drive;
+        if (!g_fsys_set_ctx || !g_pf2_fopen || !g_pf2_fread || !g_pf2_fclose) {
+            g_fsys_unlock_dev(mutex_id);
+            return -1;
+        }
+        path[0] = pf;
+        path[1] = ':';
+        path[2] = '\\';
+        str_copy_cap(path + 3, rel_path, sizeof(path) - 3u);
+        g_fsys_set_ctx(ctx);
+        fp = g_pf2_fopen(path, "r");
+        if (fp) {
+            while (total < cap) {
+                uint32_t got = g_pf2_fread(buf + total, 1u, cap - total, fp);
+                if (got == 0u)
+                    break;
+                total += got;
+            }
+            g_pf2_fclose(fp);
+        }
+    } else if (g_tntfs_fopen && g_tntfs_fread && g_tntfs_fclose) {
+        void *fp;
+
+        path[0] = drive;
+        path[1] = ':';
+        path[2] = '\\';
+        str_copy_cap(path + 3, rel_path, sizeof(path) - 3u);
+        fp = g_tntfs_fopen(path, "rb");
+        if (fp) {
+            while (total < cap) {
+                int got = g_tntfs_fread(fp, buf + total, (int)(cap - total));
+                if (got <= 0)
+                    break;
+                total += (unsigned)got;
+            }
+            g_tntfs_fclose(fp);
+        }
+    }
+    g_fsys_unlock_dev(mutex_id);
+    return total > 0u ? (int)total : -1;
+}
+
+int a7r3_shutter_sfx_read_sd_file(const char *rel_path, uint8_t *buf, unsigned cap)
+{
+    unsigned drives;
+    int i;
+
+    if (!rel_path || !buf || cap == 0u || !g_fsys_mount_drives)
+        return -1;
+    if (!g_fsys_get_drv || !g_fsys_get_mutex || !g_fsys_unlock_dev || !g_fsys_set_ctx)
+        return -1;
+
+    drives = g_fsys_mount_drives();
+    for (i = 0; i < 26; i++) {
+        int n;
+
+        if (!(drives & (1u << (unsigned)i)))
+            continue;
+        n = sfx_read_sd_file_on_drive((char)('A' + i), rel_path, buf, cap);
+        if (n > 0)
+            return n;
+    }
+    return -1;
+}
+
 int a7r3_shutter_sfx_install(void)
 {
     volatile unsigned long *slot;

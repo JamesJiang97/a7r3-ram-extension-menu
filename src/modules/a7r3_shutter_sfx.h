@@ -1,6 +1,8 @@
 #ifndef A7R3_SHUTTER_SFX_H
 #define A7R3_SHUTTER_SFX_H
 
+#include <stdint.h>
+
 #define A7R3_SFX_BUILTIN_CNT  1
 #define A7R3_SFX_MAX_SD_FILES 16
 #define A7R3_SFX_MAX_TOTAL    (A7R3_SFX_BUILTIN_CNT + A7R3_SFX_MAX_SD_FILES)
@@ -11,6 +13,9 @@
 #define A7R3_SFX_MODE_BOTH    3
 
 int  a7r3_shutter_sfx_install(void);
+/* Whole-file read from the first mounted SD card (mmc only) that holds rel_path, e.g. "A7R3EXT\\DUALHUD.BIN".
+ * Returns the byte count (> 0, at most cap) or -1. Valid only after a7r3_shutter_sfx_install(). */
+int  a7r3_shutter_sfx_read_sd_file(const char *rel_path, uint8_t *buf, unsigned cap);
 void a7r3_shutter_sfx_uninstall(void);
 
 void a7r3_shutter_sfx_set_mode(int mode);

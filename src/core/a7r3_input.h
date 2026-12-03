@@ -74,4 +74,14 @@ int  a7r3_input_send_key_click(unsigned key_code, unsigned hold_ms);
 void a7r3_input_set_touch_tap_watch(int enable);
 int  a7r3_input_poll_touch_tap(int *out_x, int *out_y);
 
+/* Full touch stream (down/move/up) with timestamps for gesture recognition. */
+struct a7r3_gesture_raw {
+    int x, y;        /* calibrated 0..639, 0..479 */
+    int phase;       /* 1=down, 2=move, 0=up */
+    unsigned ms;     /* a7r3_now_ms() at capture */
+};
+void a7r3_input_set_gesture_watch(int enable);
+int  a7r3_input_poll_gesture_raw(struct a7r3_gesture_raw *out);
+void a7r3_input_drain_taps(void);
+
 #endif /* A7R3_INPUT_H */

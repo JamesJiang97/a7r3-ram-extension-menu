@@ -53,12 +53,14 @@ static volatile unsigned g_pb_px_cnt;
 static volatile int g_pb_box_active;
 static volatile int g_pb_in_ioctl;
 static volatile int g_pb_updating;
+static volatile int g_pb_stamp_abort;   /* hide() asks in-flight stamp to stop */
 static volatile int g_pb_suppress;      /* a non-nav key may open a native dialog */
 static volatile unsigned g_pb_suppress_ms;
 static int g_pb_cur_cx = -1;
 static int g_pb_cur_cy = -1;
 static int g_pb_cur_hw = -1;
 static int g_pb_cur_hh = -1;
+static int g_pb_cur_style = -1;
 
 static void blit32(volatile void *dst_p, const void *src_p, unsigned bytes)
 {
@@ -397,7 +399,7 @@ static void pb_fill_rect_list(int x0, int y0, int w, int h, uint16_t color)
             pb_set_px(x0 + dx, y0 + dy, color);
 }
 
-static void pb_build_reticle(int cx, int cy, int hw, int hh)
+static void pb_build_reticle(int cx, int cy, int hw, int hh, int style)
 {
     uint16_t col_fg = A7R3_RGBA4444(2, 15, 4, 15);
     uint16_t col_bg = A7R3_RGBA4444(0, 0, 0, 14);
@@ -411,6 +413,23 @@ static void pb_build_reticle(int cx, int cy, int hw, int hh)
     if (arm > hh)
         arm = hh;
     g_pb_px_cnt = 0u;
+
+    if (style == 1) {
+        /* Small plain full frame, no center dot. */
+        int w = 2 * hw + 1;
+        int h = 2 * hh + 1;
+
+        pb_fill_rect_list(x0 - 1, y0 - 1, w + 2, t + 2, col_bg);
+        pb_fill_rect_list(x0 - 1, y1 - 2, w + 2, t + 2, col_bg);
+        pb_fill_rect_list(x0 - 1, y0 - 1, t + 2, h + 2, col_bg);
+        pb_fill_rect_list(x1 - 2, y0 - 1, t + 2, h + 2, col_bg);
+
+        pb_fill_rect_list(x0, y0, w, t, col_fg);
+        pb_fill_rect_list(x0, y1 - 1, w, t, col_fg);
+        pb_fill_rect_list(x0, y0, t, h, col_fg);
+        pb_fill_rect_list(x1 - 1, y0, t, h, col_fg);
+        return;
+    }
 
     /* 1px dark outline around 4 corner brackets & center dot */
     pb_fill_rect_list(x0 - 1, y0 - 1, arm + 2, t + 2, col_bg);
@@ -449,6 +468,10 @@ static void pb_stamp_pixels(int refresh_orig)
     if (!g_fb_ok || !n)
         return;
     for (i = 0u; i < n; i++) {
+        if ((i & 63u) == 0u && g_pb_stamp_abort) {
+            a7r3_dsb();
+            return;
+        }
         unsigned x = g_pb_px[i].x;
         unsigned y = g_pb_px[i].y;
         unsigned off = y * A7R3_FB_W + x;
@@ -456,9 +479,6 @@ static void pb_stamp_pixels(int refresh_orig)
         uint16_t curb = g_flip_vb[off];
         uint16_t drawn = g_pb_px[i].drawn;
         if (refresh_orig) {
-            /* flipB is the buffer the native UI presents; use it as the photo
-             * baseline first so restore detection is not poisoned by a stale
-             * flipA frame. */
             if (curb != drawn)
                 g_pb_px[i].orig = curb;
             else if (cur != drawn)
@@ -600,31 +620,65 @@ void a7r3_fb_pb_box_native_draw(void)
 void a7r3_fb_pb_box_hide(void)
 {
     unsigned i, n;
-    int spin;
+    int spin, pass;
 
     if (!g_pb_box_active && g_pb_px_cnt == 0u)
         return;
     g_pb_suppress = 0;
+    g_pb_stamp_abort = 1;
     g_pb_updating = 1;
     g_pb_box_active = 0;
     a7r3_dsb();
-    for (spin = 0; spin < 20 && g_pb_in_ioctl; spin++)
+    /* Ask any in-flight ioctl stamp to abort (checks every 64 px), then wait
+     * for it to finish. 500ms cap covers worst-case decode preemption. */
+    for (spin = 0; spin < 500 && g_pb_in_ioctl; spin++)
         a7r3_nanosleep_ms(1u);
 
     n = g_pb_px_cnt;
     if (g_fb_ok && n) {
+        for (pass = 0; pass < 3; pass++) {
+            int dirty = 0;
+            for (i = 0u; i < n; i++) {
+                unsigned x = g_pb_px[i].x;
+                unsigned y = g_pb_px[i].y;
+                unsigned off = y * A7R3_FB_W + x;
+                unsigned mz = a7r3_morton_index(x, y);
+                uint16_t drawn = g_pb_px[i].drawn;
+                uint16_t orig = g_pb_px[i].orig;
+                if (g_flip_va[off] == drawn) {
+                    g_flip_va[off] = orig;
+                    dirty = 1;
+                }
+                if (g_flip_vb[off] == drawn) {
+                    g_flip_vb[off] = orig;
+                    dirty = 1;
+                }
+                if (g_ren_va[mz] == drawn) {
+                    g_ren_va[mz] = orig;
+                    dirty = 1;
+                }
+            }
+            a7r3_dsb();
+            if (!dirty)
+                break;
+            a7r3_nanosleep_ms(1u);
+        }
+        /* Re-check after a short settle: a stamp that was preempted may resume
+         * and write up to 63 px before seeing the abort flag. Catch those. */
+        a7r3_nanosleep_ms(2u);
         for (i = 0u; i < n; i++) {
             unsigned x = g_pb_px[i].x;
             unsigned y = g_pb_px[i].y;
             unsigned off = y * A7R3_FB_W + x;
+            unsigned mz = a7r3_morton_index(x, y);
             uint16_t drawn = g_pb_px[i].drawn;
             uint16_t orig = g_pb_px[i].orig;
             if (g_flip_va[off] == drawn)
                 g_flip_va[off] = orig;
             if (g_flip_vb[off] == drawn)
                 g_flip_vb[off] = orig;
-            if (g_ren_va[a7r3_morton_index(x, y)] == drawn)
-                g_ren_va[a7r3_morton_index(x, y)] = orig;
+            if (g_ren_va[mz] == drawn)
+                g_ren_va[mz] = orig;
         }
         a7r3_dsb();
     }
@@ -633,12 +687,14 @@ void a7r3_fb_pb_box_hide(void)
     g_pb_cur_cy = -1;
     g_pb_cur_hw = -1;
     g_pb_cur_hh = -1;
+    g_pb_cur_style = -1;
     a7r3_dsb();
+    g_pb_stamp_abort = 0;
     g_pb_updating = 0;
     a7r3_dsb();
 }
 
-void a7r3_fb_pb_box_show(int cx, int cy, int half_w, int half_h)
+void a7r3_fb_pb_box_show(int cx, int cy, int half_w, int half_h, int style)
 {
     int spin;
 
@@ -659,7 +715,8 @@ void a7r3_fb_pb_box_show(int cx, int cy, int half_w, int half_h)
 
     if (g_pb_suppress &&
         (g_pb_cur_cx != cx || g_pb_cur_cy != cy ||
-         g_pb_cur_hw != half_w || g_pb_cur_hh != half_h)) {
+         g_pb_cur_hw != half_w || g_pb_cur_hh != half_h ||
+         g_pb_cur_style != style)) {
         /* The focus point moved: a new still image replaced the dialog. */
         g_pb_suppress = 0;
         a7r3_dsb();
@@ -667,7 +724,8 @@ void a7r3_fb_pb_box_show(int cx, int cy, int half_w, int half_h)
 
     if (g_pb_box_active &&
         g_pb_cur_cx == cx && g_pb_cur_cy == cy &&
-        g_pb_cur_hw == half_w && g_pb_cur_hh == half_h) {
+        g_pb_cur_hw == half_w && g_pb_cur_hh == half_h &&
+        g_pb_cur_style == style) {
         int st = pb_box_sample_state();
         if (pb_suppress_hold(st))
             return;
@@ -690,17 +748,148 @@ void a7r3_fb_pb_box_show(int cx, int cy, int half_w, int half_h)
     a7r3_dsb();
     for (spin = 0; spin < 20 && g_pb_in_ioctl; spin++)
         a7r3_nanosleep_ms(1u);
-    pb_build_reticle(cx, cy, half_w, half_h);
+    pb_build_reticle(cx, cy, half_w, half_h, style);
     pb_stamp_pixels(1);
     g_pb_cur_cx = cx;
     g_pb_cur_cy = cy;
     g_pb_cur_hw = half_w;
     g_pb_cur_hh = half_h;
+    g_pb_cur_style = style;
     a7r3_dsb();
     g_pb_box_active = 1;
     a7r3_dsb();
     g_pb_updating = 0;
     a7r3_dsb();
+}
+
+/* ---- transient status box (plugin feedback) ----
+ * Solid box painted on flipA, flipB and render after each GPU present while active. The native
+ * pixels under it are saved on the first paint and written back on expiry. The paint runs only in
+ * the present ioctl hook (UI thread); a7r3_fb_toast_show() may come from any thread. */
+#define TOAST_W        256u
+#define TOAST_H        48u
+#define TOAST_X        ((A7R3_FB_W - TOAST_W) / 2u)
+#define TOAST_Y        ((A7R3_FB_H - TOAST_H) / 2u)
+#define TOAST_TXT_MAX  24u
+#define TOAST_DEFAULT_MS 2000u
+
+static volatile int g_toast_req;                /* set by show(), cleared by the UI thread */
+static volatile unsigned g_toast_req_ms;
+static char g_toast_req_txt[TOAST_TXT_MAX];
+static int g_toast_on;                          /* UI thread only from here on */
+static int g_toast_painted;
+static unsigned g_toast_until;
+static char g_toast_txt[TOAST_TXT_MAX];
+static uint16_t g_toast_under[TOAST_W * TOAST_H];        /* native pixels, TOAST_W stride */
+static uint16_t g_toast_stage[A7R3_FB_W * TOAST_H];      /* a7r3_draw_* layout: 640 stride, absolute x, local y */
+
+void a7r3_fb_toast_show(const char *text, unsigned ms)
+{
+    unsigned i = 0u;
+
+    if (!text)
+        return;
+    while (text[i] && i + 1u < TOAST_TXT_MAX) {
+        g_toast_req_txt[i] = text[i];
+        i++;
+    }
+    g_toast_req_txt[i] = '\0';
+    g_toast_req_ms = ms ? ms : TOAST_DEFAULT_MS;
+    a7r3_dsb();
+    g_toast_req = 1;
+    a7r3_dsb();
+}
+
+static int toast_pending(void)
+{
+    return g_toast_req || g_toast_on;
+}
+
+/* Write a TOAST_W x TOAST_H box (src points at its top-left pixel, row stride in uint16) to the
+ * three display surfaces at the fixed screen position. */
+static void toast_write_box(const uint16_t *src, unsigned stride)
+{
+    unsigned x, y;
+
+    for (y = 0u; y < TOAST_H; y++) {
+        const uint16_t *srow = src + y * stride;
+        unsigned sy = TOAST_Y + y;
+        for (x = 0u; x < TOAST_W; x++) {
+            uint16_t px = srow[x];
+            unsigned sx = TOAST_X + x;
+            g_flip_va[sy * A7R3_FB_W + sx] = px;
+            g_flip_vb[sy * A7R3_FB_W + sx] = px;
+            g_ren_va[a7r3_morton_index(sx, sy)] = px;
+        }
+    }
+    a7r3_dsb();
+}
+
+static void toast_restore(void)
+{
+    if (g_toast_painted)
+        toast_write_box(g_toast_under, TOAST_W);
+    g_toast_painted = 0;
+    g_toast_on = 0;
+}
+
+/* Draw the box into the staging buffer. Coordinates are absolute x with local y, as the a7r3_draw_*
+ * helpers expect (they clip to 640x480 and index rows with a 640 stride). */
+static void toast_paint_stage(void)
+{
+    static const uint16_t bg = A7R3_RGBA4444(1, 1, 2, 0xf);
+    static const uint16_t edge = A7R3_RGBA4444(0xf, 0xb, 0x2, 0xf);
+    static const uint16_t fg = A7R3_RGBA4444(0xf, 0xf, 0xf, 0xf);
+    unsigned n = 0u;
+    int tx, ty;
+
+    a7r3_draw_fill_rect(g_toast_stage, (int)TOAST_X, 0, (int)TOAST_W, (int)TOAST_H, bg);
+    a7r3_draw_stroke_rect(g_toast_stage, (int)TOAST_X, 0, (int)TOAST_W, (int)TOAST_H, 2, edge);
+    while (g_toast_txt[n])
+        n++;
+    tx = (int)TOAST_X + ((int)TOAST_W - (int)(n * 12u)) / 2;   /* 5x7 glyphs at scale 2: 12 px per char */
+    ty = ((int)TOAST_H - 14) / 2;
+    a7r3_draw_text_ascii(g_toast_stage, tx, ty, g_toast_txt, fg, 2);
+}
+
+/* Called from the present ioctl hook only. */
+static void toast_tick(void)
+{
+    unsigned now, y, x;
+
+    if (g_toast_req) {
+        unsigned i;
+
+        if (g_toast_on)
+            toast_restore();
+        for (i = 0u; i < TOAST_TXT_MAX; i++) {
+            g_toast_txt[i] = g_toast_req_txt[i];
+            if (!g_toast_txt[i])
+                break;
+        }
+        g_toast_on = 1;
+        g_toast_painted = 0;
+        g_toast_until = a7r3_now_ms() + g_toast_req_ms;
+        g_toast_req = 0;
+        a7r3_dsb();
+    }
+    if (!g_toast_on)
+        return;
+
+    now = a7r3_now_ms();
+    if ((int)(now - g_toast_until) >= 0) {
+        toast_restore();
+        return;
+    }
+    if (!g_toast_painted) {
+        for (y = 0u; y < TOAST_H; y++)
+            for (x = 0u; x < TOAST_W; x++)
+                g_toast_under[y * TOAST_W + x] =
+                    g_flip_va[(TOAST_Y + y) * A7R3_FB_W + TOAST_X + x];
+        toast_paint_stage();
+        g_toast_painted = 1;
+    }
+    toast_write_box(g_toast_stage + TOAST_X, A7R3_FB_W);
 }
 
 static int ioctl_hook_fn(int fd, unsigned long req, unsigned long arg)
@@ -709,7 +898,7 @@ static int ioctl_hook_fn(int fd, unsigned long req, unsigned long arg)
     int guard = (g_guard_active && g_pack_ready);
     int pb_box = (!g_guard_active && g_pb_box_active);
 
-    if (!g_fb_ok || (req & 0xff00u) != 0x8200u || (!guard && !pb_box))
+    if (!g_fb_ok || (req & 0xff00u) != 0x8200u || (!guard && !pb_box && !toast_pending()))
         return g_orig_ioctl(fd, req, arg);
 
     g_ioh_calls++;
@@ -717,6 +906,8 @@ static int ioctl_hook_fn(int fd, unsigned long req, unsigned long arg)
     if (guard && req == 0xc0048211UL)
         g_ioh_repairs += repair_surface_bands(g_ren_va, g_pack_morton);
     rc = g_orig_ioctl(fd, req, arg);
+    if ((req == 0xc0048211UL || req == 0xc0048212UL) && toast_pending())
+        toast_tick();
     if (req == 0xc0048211UL || req == 0xc0048212UL) {
         if (guard && g_guard_active) {
             g_ioh_repairs += repair_surface_bands(g_flip_va, g_pack_linear);

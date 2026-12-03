@@ -901,3 +901,8 @@ int a7r3_menu_touch_take_stats(unsigned *out_taps, unsigned *out_actions)
         *out_actions = a;
     return 1;
 }
+
+int a7r3_menu_touch_menu_open(void)
+{
+    return g_cur_setting_view != NULL;
+}

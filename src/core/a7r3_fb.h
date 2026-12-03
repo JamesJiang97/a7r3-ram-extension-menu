@@ -62,8 +62,9 @@ void a7r3_fb_set_guard_active(int active);
 void a7r3_fb_arm_pa_probe(unsigned budget);
 int  a7r3_fb_pop_probed_pa(unsigned long *out_pa);
 
-/* Lightweight pixel-exact transparent AF reticle overlay for playback mode. */
-void a7r3_fb_pb_box_show(int cx, int cy, int half_w, int half_h);
+/* Lightweight pixel-exact transparent AF reticle overlay for playback mode.
+ * style 0 = corner brackets + center dot, style 1 = plain full frame, no dot. */
+void a7r3_fb_pb_box_show(int cx, int cy, int half_w, int half_h, int style);
 void a7r3_fb_pb_box_hide(void);
 
 /* Called right after a native GPU submit: keep the reticle on top only while the
@@ -74,5 +75,10 @@ void a7r3_fb_pb_box_native_draw(void);
 void a7r3_fb_pb_box_suppress(void);
 int  a7r3_fb_pb_box_is_suppressed(void);
 int  a7r3_fb_pb_box_is_active(void);
+
+/* Transient status box in the middle of the screen (plugin feedback, ASCII text only: 5x7 font).
+ * Safe to call from any thread. The box is painted after each GPU present for `ms` milliseconds;
+ * the native pixels under it are restored when it expires. Needs the present ioctl hook installed. */
+void a7r3_fb_toast_show(const char *text, unsigned ms);
 
 #endif /* A7R3_FB_HEADER_H */

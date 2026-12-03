@@ -1,10 +1,14 @@
 #include "a7r3_dual_hud.h"
 #include "a7r3_pb_focus.h"
 #include "a7r3_sys.h"
+#include "a7r3_shutter_sfx.h"
 
 #define DUAL_HUD_BIN_PATH       "/tmp_bt/dual_hud_payload.bin"
 #define DUAL_HUD_BIN_MAGIC      0x44554844u /* "DHUD" little-endian */
 #define DUAL_HUD_PAYLOAD_LEN    2380u
+#define DUAL_HUD_BIN_TOTAL_LEN  (12u + DUAL_HUD_PAYLOAD_LEN)
+/* SD fallback when /tmp_bt has no payload: <drive>:\A7R3EXT\DUALHUD.BIN (same 2392-byte image). */
+#define DUAL_HUD_SD_REL_PATH    "A7R3EXT\\DUALHUD.BIN"
 
 /* Verified A7R3 v3.10 libObj.so & viewUnified2.so GOT / vtable offsets */
 #define LIBOBJ_GET_RESID_GOT    0x0121a5c0UL
@@ -35,7 +39,8 @@ struct saved_rec_slot {
     void *orig_w0;
 };
 
-/* Populated once at install time from /tmp_bt/dual_hud_payload.bin (zero runtime I/O). */
+/* Populated once at install time from /tmp_bt/dual_hud_payload.bin, or else from the SD card
+ * (A7R3EXT\DUALHUD.BIN). Zero runtime I/O. */
 static struct {
     uint32_t tag; /* Bit 31 clear (0x00000000u) -> inline RecordPtr data at +4 */
     uint8_t payload[DUAL_HUD_PAYLOAD_LEN];
@@ -99,33 +104,70 @@ static int dual_read_exact(int fd, uint8_t *dst, unsigned len)
     return 0;
 }
 
-static int dual_load_runtime_payload(void)
+static uint8_t g_dual_bin_buf[DUAL_HUD_BIN_TOTAL_LEN + 1u] __attribute__((aligned(4)));
+
+static uint32_t dual_le32(const uint8_t *p)
 {
-    uint32_t hdr[3];
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Read a complete runtime image from /tmp_bt: exactly DUAL_HUD_BIN_TOTAL_LEN bytes, nothing after. */
+static int dual_read_tmp_bin(uint8_t *buf, unsigned cap)
+{
     uint8_t extra = 0u;
     int fd;
 
-    g_dual_level_rec.tag = 0u;
+    if (cap < DUAL_HUD_BIN_TOTAL_LEN)
+        return -1;
     fd = a7r3_open(DUAL_HUD_BIN_PATH, A7R3_O_RDONLY, 0);
     if (fd < 0)
-        return 0;
-
-    if (dual_read_exact(fd, (uint8_t *)hdr, sizeof(hdr)) != 0 ||
-        hdr[0] != DUAL_HUD_BIN_MAGIC ||
-        hdr[1] != DUAL_HUD_PAYLOAD_LEN ||
-        dual_read_exact(fd, g_dual_level_rec.payload, DUAL_HUD_PAYLOAD_LEN) != 0 ||
+        return -1;
+    if (dual_read_exact(fd, buf, DUAL_HUD_BIN_TOTAL_LEN) != 0 ||
         a7r3_read(fd, &extra, 1u) != 0) {
         a7r3_close(fd);
-        return 0;
+        return -1;
     }
     a7r3_close(fd);
+    return 0;
+}
 
-    if (dual_fnv1a32(g_dual_level_rec.payload, DUAL_HUD_PAYLOAD_LEN) != hdr[2])
+/* Check magic, length and FNV-1a checksum of a candidate image; only then copy its payload in. */
+static int dual_accept_bin(const uint8_t *img)
+{
+    unsigned i;
+
+    if (dual_le32(img) != DUAL_HUD_BIN_MAGIC ||
+        dual_le32(img + 4u) != DUAL_HUD_PAYLOAD_LEN ||
+        dual_fnv1a32(img + 12u, DUAL_HUD_PAYLOAD_LEN) != dual_le32(img + 8u))
         return 0;
 
+    for (i = 0u; i < DUAL_HUD_PAYLOAD_LEN; i++)
+        g_dual_level_rec.payload[i] = img[12u + i];
     g_dual_level_rec.tag = 0x00000000u;
     a7r3_dsb();
     return 1;
+}
+
+/* Source order: /tmp_bt (deploy_ram.py upload), then the SD card. Runs once, at install. */
+static int dual_load_runtime_payload(void)
+{
+    uint8_t *img = g_dual_bin_buf;
+    int n;
+
+    g_dual_level_rec.tag = 0u;
+    if (dual_read_tmp_bin(img, (unsigned)sizeof(g_dual_bin_buf)) == 0 && dual_accept_bin(img)) {
+        a7r3_log_str("SDK_DUAL_PAYLOAD=TMP\n");
+        return 1;
+    }
+
+    n = a7r3_shutter_sfx_read_sd_file(DUAL_HUD_SD_REL_PATH, img, (unsigned)sizeof(g_dual_bin_buf));
+    if (n == (int)DUAL_HUD_BIN_TOTAL_LEN && dual_accept_bin(img)) {
+        a7r3_log_str("SDK_DUAL_PAYLOAD=SD\n");
+        return 1;
+    }
+    a7r3_log_str("SDK_DUAL_PAYLOAD=NONE\n");
+    return 0;
 }
 
 __attribute__((noinline))
