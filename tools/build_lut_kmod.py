@@ -183,6 +183,16 @@ def main() -> int:
         BUILD_DIR / "a7r3_fl4.ko",
         need_cleanup=False,
     )
+    build_ko(
+        clang,
+        lld,
+        objcopy,
+        readelf,
+        [KMOD_DIR / "a7r3_bulb14.c"],
+        [KMOD_DIR / "meta_bulb14.S"],
+        BUILD_DIR / "a7r3_bulb14.ko",
+        need_cleanup=True,
+    )
     return 0
 
 

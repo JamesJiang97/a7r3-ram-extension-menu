@@ -18,6 +18,16 @@
 #define A7R3_LUT_FD_LOAD        0x7E5Cu
 #define A7R3_LUT_FD_APPLY       0x7E5Du
 #define A7R3_LUT_FD_CATALOG     0x7E5Eu
+#define A7R3_LUT_FD_BULB14      0x7E5Fu
+#define A7R3_LUT_FD_ASPECT43    0x7E60u
+
+#define A7R3_BULB14_CMD_OFF     0u
+#define A7R3_BULB14_CMD_ON      1u
+#define A7R3_BULB14_CMD_QUERY   2u
+
+#define A7R3_ASPECT43_CMD_OFF   0u
+#define A7R3_ASPECT43_CMD_ON    1u
+#define A7R3_ASPECT43_CMD_QUERY 2u
 
 #define A7R3_LUT_CATALOG_COMMIT    0x100u
 #define A7R3_LUT_CATALOG_ABORT     0x101u

@@ -2,6 +2,8 @@
 #include <stdint.h>
 #include "a7r3_fl4_abi.h"
 #include "a7r3_fl4_data.h"
+#include "a7r3_bulb14_data.h"
+#include "a7r3_aspect43_data.h"
 
 /* Verified A7R3 v3.10 av-cam.bin (base 0x635c6000) hook addresses */
 #define COORD_VA      0x63d7dd12u
@@ -60,9 +62,192 @@ extern void stub_entry(void);
 extern void photo_gamma_entry(void);
 extern void preview_gamma_entry(void);
 extern void grid_adapter_entry(uint8_t *dest, const uint8_t *compact);
+extern int a7r3_backup_read_entry(uint32_t id, void *out_buf);
 
 static uint32_t *syscall_table;
 static uint32_t orig_write;
+static volatile int bulb14_state = -1;
+volatile uint32_t a7r3_aspect43_enabled;
+volatile uint32_t a7r3_aspect43_bk_hits;
+static volatile int aspect43_state = -1;
+static int aspect43_bk_hooked;
+static int aspect43_bc_saved;
+static uint32_t aspect43_bc_orig[3];
+static unsigned char backup_read_patch[12];
+
+static void invalidate_instructions(void *arg);
+static int bytes_equal(const unsigned char *a, const unsigned char *b, unsigned int n);
+static void flush_line(unsigned long addr);
+
+static int bulb14_probe_live(void)
+{
+    const unsigned char *live = (const unsigned char *)(uintptr_t)A7R3_BULB14_VA;
+    if (a7r3_bulb14_bytes_eq(live, A7R3_BULB14_ORIG, A7R3_BULB14_LEN))
+        return 0;
+    if (a7r3_bulb14_bytes_eq(live, A7R3_BULB14_PATCH, A7R3_BULB14_LEN))
+        return 1;
+    return -1;
+}
+
+static int do_bulb14_toggle(void *arg)
+{
+    int want_on = *(const int *)arg;
+    const unsigned char *live = (const unsigned char *)(uintptr_t)A7R3_BULB14_VA;
+    const unsigned char *target = want_on ? A7R3_BULB14_PATCH : A7R3_BULB14_ORIG;
+    int cur = bulb14_probe_live();
+
+    if (cur < 0)
+        return -22;
+    if (cur == want_on)
+        return 0;
+
+    a7r3_bulb14_write_halfwords(want_on);
+    a7r3_bulb14_flush_caches();
+    if (!a7r3_bulb14_bytes_eq(live, target, A7R3_BULB14_LEN)) {
+        a7r3_bulb14_write_halfwords(cur);
+        a7r3_bulb14_flush_caches();
+        return -5;
+    }
+    return 0;
+}
+
+static long bulb14_control(unsigned long cmd)
+{
+    int want_on, ret;
+
+    if (cmd == A7R3_BULB14_CMD_QUERY) {
+        int s = bulb14_probe_live();
+        bulb14_state = s;
+        return (s >= 0) ? (long)s : -19L;
+    }
+    if (cmd != A7R3_BULB14_CMD_OFF && cmd != A7R3_BULB14_CMD_ON)
+        return -22L;
+    if (!fn_capable(21)) /* CAP_SYS_ADMIN */
+        return -1L;
+    want_on = (cmd == A7R3_BULB14_CMD_ON) ? 1 : 0;
+    ret = stop_machine(do_bulb14_toggle, &want_on, 0);
+    if (ret != 0)
+        return (long)ret;
+    on_each_cpu(invalidate_instructions, 0, 1);
+    bulb14_state = want_on;
+    printk("a7r3_fl4: bulb14=%d\n", bulb14_state);
+    return (long)bulb14_state;
+}
+
+static void flush_aspect43_caches(void)
+{
+    flush_line(A7R3_SA_ASPECT_VA);
+    flush_line(A7R3_SA_ASPECT_VA + A7R3_SA_ASPECT_LEN - 1u);
+    flush_line(A7R3_BACKUP_READ_VA);
+    flush_line(A7R3_BACKUP_READ_VA + 11u);
+    flush_line(A7R3_BASECROP_43_VA);
+    flush_line(A7R3_BASECROP_43_VA + A7R3_BASECROP_43_LEN - 1u);
+    __asm__ volatile(".inst 0xf57ff04f" ::: "memory"); /* dsb */
+    __asm__ volatile("mcr p15, 0, %0, c7, c1, 0" :: "r"(0) : "memory"); /* ICIALLUIS */
+    __asm__ volatile(".inst 0xf57ff04f\n\t.inst 0xf57ff06f" ::: "memory"); /* dsb; isb */
+}
+
+static int aspect43_probe_live(void)
+{
+    const unsigned char *sa = (const unsigned char *)(uintptr_t)A7R3_SA_ASPECT_VA;
+    const unsigned char *bk = (const unsigned char *)(uintptr_t)A7R3_BACKUP_READ_VA;
+    const volatile uint32_t *bc = (const volatile uint32_t *)(uintptr_t)A7R3_BASECROP_43_VA;
+    int sa_patched = 0;
+    int bk_ok = 0;
+    unsigned int i;
+
+    if (bytes_equal(sa, A7R3_SA_ASPECT_ORIG, A7R3_SA_ASPECT_LEN))
+        sa_patched = 0;
+    else if (bytes_equal(sa, A7R3_SA_ASPECT_PATCH, A7R3_SA_ASPECT_LEN))
+        sa_patched = 1;
+    else
+        return -1;
+
+    for (i = 0u; i < 3u; i++) {
+        if (bc[i * 2u] != A7R3_BASECROP_43_IDS[i])
+            return -1;
+    }
+
+    if (bytes_equal(bk, A7R3_BACKUP_READ_ORIG, A7R3_BACKUP_READ_LEN)) {
+        bk_ok = 1;
+    } else if (bytes_equal(bk, backup_read_patch, 12u) &&
+               bytes_equal(bk + 12u, A7R3_BACKUP_READ_ORIG + 12u, A7R3_BACKUP_READ_LEN - 12u)) {
+        bk_ok = 1;
+        aspect43_bk_hooked = 1;
+    }
+    if (!bk_ok)
+        return -1;
+
+    return (sa_patched && a7r3_aspect43_enabled) ? 1 : 0;
+}
+
+static int do_aspect43_toggle(void *arg)
+{
+    int want_on = *(const int *)arg;
+    volatile uint32_t *bc = (volatile uint32_t *)(uintptr_t)A7R3_BASECROP_43_VA;
+    volatile unsigned char *bk_dst = (volatile unsigned char *)(uintptr_t)A7R3_BACKUP_READ_VA;
+    int cur = aspect43_probe_live();
+    unsigned int i;
+
+    if (cur < 0)
+        return -22;
+
+    if (!aspect43_bc_saved) {
+        for (i = 0u; i < 3u; i++)
+            aspect43_bc_orig[i] = bc[i * 2u + 1u];
+        aspect43_bc_saved = 1;
+    }
+
+    if (want_on) {
+        if (!aspect43_bk_hooked) {
+            for (i = 0u; i < 12u; i++)
+                bk_dst[i] = backup_read_patch[i];
+            if (!bytes_equal((const unsigned char *)(uintptr_t)A7R3_BACKUP_READ_VA,
+                             backup_read_patch, 12u)) {
+                for (i = 0u; i < 12u; i++)
+                    bk_dst[i] = A7R3_BACKUP_READ_ORIG[i];
+                flush_aspect43_caches();
+                return -5;
+            }
+            aspect43_bk_hooked = 1;
+        }
+        *(volatile uint16_t *)(uintptr_t)A7R3_SA_ASPECT_HW_VA = A7R3_SA_ASPECT_HW_PATCH;
+        for (i = 0u; i < 3u; i++)
+            bc[i * 2u + 1u] = A7R3_BASECROP_43_DIMS[i];
+        a7r3_aspect43_enabled = 1u;
+    } else {
+        a7r3_aspect43_enabled = 0u;
+        *(volatile uint16_t *)(uintptr_t)A7R3_SA_ASPECT_HW_VA = A7R3_SA_ASPECT_HW_ORIG;
+        for (i = 0u; i < 3u; i++)
+            bc[i * 2u + 1u] = aspect43_bc_orig[i];
+    }
+
+    flush_aspect43_caches();
+    return 0;
+}
+
+static long aspect43_control(unsigned long cmd)
+{
+    int want_on, ret;
+
+    if (cmd == A7R3_ASPECT43_CMD_QUERY) {
+        int s = aspect43_probe_live();
+        aspect43_state = s;
+        return (s >= 0) ? (long)s : -19L;
+    }
+    if (cmd != A7R3_ASPECT43_CMD_OFF && cmd != A7R3_ASPECT43_CMD_ON)
+        return -22L;
+    if (!fn_capable(21)) /* CAP_SYS_ADMIN */
+        return -1L;
+    want_on = (cmd == A7R3_ASPECT43_CMD_ON) ? 1 : 0;
+    ret = stop_machine(do_aspect43_toggle, &want_on, 0);
+    if (ret != 0)
+        return (long)ret;
+    on_each_cpu(invalidate_instructions, 0, 1);
+    aspect43_state = want_on;
+    printk("a7r3_fl4: aspect43=%d bk_hooked=%d\n", aspect43_state, aspect43_bk_hooked);
+    return (long)aspect43_state;
+}
 
 static void k_copy(void *dst, const void *src, unsigned long n)
 {
@@ -390,6 +575,10 @@ static long control(unsigned int fd, const void *buf, unsigned long count)
     uint32_t packed = (uint32_t)(uintptr_t)buf;
     A7r3LookAdjust next = adjust;
 
+    if (fd == A7R3_LUT_FD_BULB14)
+        return bulb14_control(count);
+    if (fd == A7R3_LUT_FD_ASPECT43)
+        return aspect43_control(count);
     if (fd == A7R3_LUT_FD_LOAD || fd == A7R3_LUT_FD_CATALOG) {
         if (!fn_capable(21)) /* CAP_SYS_ADMIN */
             return -1;
@@ -433,8 +622,10 @@ static long control(unsigned int fd, const void *buf, unsigned long count)
             return -22;
         mask = (uint32_t)count;
         break;
-    case FD_STAT:
-        printk("a7r3_fl4: gen=%u sel=%u mask=%x str=%u cat=%u hooks=%u,%u,%u,%u pp=%u gappl=%u,%u gbyp=%u,%u\n",
+    case FD_STAT: {
+        uint32_t fmt_asp = *(const volatile uint32_t *)(uintptr_t)A7R3_STILL_FMT_ASPECT_VA;
+        uint32_t fmt_dim = *(const volatile uint32_t *)(uintptr_t)A7R3_STILL_FMT_DIM_VA;
+        printk("a7r3_fl4: gen=%u sel=%u mask=%x str=%u cat=%u hooks=%u,%u,%u,%u pp=%u gappl=%u,%u gbyp=%u,%u bulb14=%d a43=%d a43_bk=%u fmt_asp=%u fmt_dim=%ux%u\n",
                generation, sel, mask, (unsigned int)adjust.strength10, catalog_count,
                a7r3_last_sampled[A7R3_HOOK_COORD],
                a7r3_last_sampled[A7R3_HOOK_PHOTO_GAMMA],
@@ -442,7 +633,9 @@ static long control(unsigned int fd, const void *buf, unsigned long count)
                a7r3_last_sampled[A7R3_HOOK_GRID],
                a7r3_pp_active,
                a7r3_gamma_applied[0], a7r3_gamma_applied[1],
-               a7r3_gamma_bypassed[0], a7r3_gamma_bypassed[1]);
+               a7r3_gamma_bypassed[0], a7r3_gamma_bypassed[1],
+               bulb14_state, aspect43_state, a7r3_aspect43_bk_hits,
+               fmt_asp, fmt_dim & 0xffffu, (fmt_dim >> 16) & 0xffffu);
         if (a7r3_obs_preview_ok) {
             printk("a7r3_fl4: pseg=%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
                    a7r3_obs_preview_seg[0], a7r3_obs_preview_seg[1], a7r3_obs_preview_seg[2],
@@ -464,6 +657,7 @@ static long control(unsigned int fd, const void *buf, unsigned long count)
                    a7r3_obs_preview_native[87], a7r3_obs_preview_native[95]);
         }
         return 0;
+    }
     default:
         return -22;
     }
@@ -481,7 +675,7 @@ long a7r3_write_hook(unsigned int fd, const void *buf, unsigned long count)
 {
     long result;
 
-    if (fd < FD_SEL || fd > A7R3_LUT_FD_CATALOG)
+    if (fd < FD_SEL || fd > A7R3_LUT_FD_ASPECT43)
         return ((long (*)(unsigned int, const void *, unsigned long))(uintptr_t)orig_write)(fd, buf, count);
     if (!try_lock_writer())
         return -16;
@@ -551,6 +745,7 @@ static void build_all_patches(void)
     build_movwt_jump(coord_patch,  (uint32_t)(uintptr_t)&stub_entry, 1);
     build_movwt_jump(grid_patch,   (uint32_t)(uintptr_t)&grid_adapter_entry, 0);
     build_movwt_jump(pgamma_patch, (uint32_t)(uintptr_t)&preview_gamma_entry, 0);
+    build_movwt_jump(backup_read_patch, (uint32_t)(uintptr_t)&a7r3_backup_read_entry, 0);
     pgamma_patch[12] = 0x00;
     pgamma_patch[13] = 0xbf;
     /* cave at GAMMA_CAVE_VA: ldr.w r12, [pc, #4]; bx r12; nop; .word photo_gamma_entry */
@@ -674,6 +869,9 @@ int init_module(void)
     syscall_table[NR_WRITE] = (uint32_t)(uintptr_t)&a7r3_write_hook;
     flush_line((unsigned long)(uintptr_t)&syscall_table[NR_WRITE]);
     data_barrier();
-    printk("a7r3_fl4: installed 4-pipeline hooks (orig_write=%08x)\n", orig_write);
+    bulb14_state = bulb14_probe_live();
+    aspect43_state = aspect43_probe_live();
+    printk("a7r3_fl4: installed 4-pipeline hooks (orig_write=%08x, bulb14=%d, a43=%d)\n",
+           orig_write, bulb14_state, aspect43_state);
     return 0;
 }
