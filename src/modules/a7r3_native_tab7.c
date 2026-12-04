@@ -43,7 +43,6 @@
 #define CC_ASPECT_3_2_PROPS_OFF       0x009d09c8UL /* cmnViewSettingPropertiesStlImageAspectRatioThree_Two */
 #define CC_ASPECT_16_9_PROPS_OFF      0x00a39170UL /* cmnViewSettingPropertiesStlImageAspectRatioSixteen_Nine */
 #define CC_ASPECT_4_3_PROPS_OFF       0x00a1fae8UL /* cmnViewSettingPropertiesStlImageAspectRatioFour_Three */
-#define CC_ASPECT_1_1_PROPS_OFF       0x00a20ae0UL /* cmnViewSettingPropertiesStlImageAspectRatioOne_One */
 #define ASPECT_PATCH_MAX              16u
 #define CC_SIZE_VTABLE_GETSUB_SLOT    0x0093f198UL /* CmnViewSettingNodeStillImageSize vtable getSubNode slot */
 #define CC_SIZE_ROOT_OFF              0x00a5b414UL /* cmnViewSettingNodeRootStillImageSize */
@@ -171,9 +170,8 @@ struct aspect_patch_slot {
     struct cmn_setting_node *node;
     void **orig_children;
     int orig_count;
-    void *children4[4];
+    void *children3[3];
     struct cmn_setting_node node43;
-    struct cmn_setting_node node11;
 };
 
 static unsigned long g_cc_base;
@@ -672,15 +670,35 @@ static int size43_aspect_value(void *mgr);
 static int size43_class_of(int val)
 {
     switch (val) {
-    case 0x56: case 0x5b: case 0x5c:             return 0;
+    case 0x56: case 0x5b:                        return 0;
     case 0x57: case 0x58: case 0x5d:             return 1;
-    case 0x59: case 0x5a: case 0x5e: case 0x5f:  return 2;
+    case 0x59: case 0x5a: case 0x5e:             return 2;
     default:                                      return -1;
     }
 }
 
-static const int g_size43_vals[3] = { 0x5b, 0x5d, 0x5e };
+static const int g_size43_vals[3] = { 0x5b, 0x5d, 0x5e };    /* 4:3 L_38M / M_16M / S_9_4M */
 static int g_size43_class;
+
+/* Value we synthesise / unlock for the stored size class in aspect `asp` (2 = 4:3), -1 otherwise. */
+static int size43_val_for(int asp, int cls)
+{
+    if (cls < 0 || cls > 2)
+        return -1;
+    if (asp == 2)
+        return g_size43_vals[cls];
+    return -1;
+}
+
+/* Does `val` belong to the extra size set of aspect `asp`? */
+static int size43_owns(int asp, int val)
+{
+    int k;
+    for (k = 0; k < 3; k++)
+        if (size43_val_for(asp, k) == val)
+            return 1;
+    return 0;
+}
 
 __attribute__((noinline))
 static int mgr_get_value_hook(void *mgr, int proc_id, int *out_val)
@@ -722,22 +740,19 @@ static int mgr_get_value_hook(void *mgr, int proc_id, int *out_val)
     {
         int r = g_real_get_value(mgr, proc_id, out_val);
         if (proc_id == 0 && out_val) {
-            static int last = -1;
             int cur = *out_val;
             if (r) {
                 int c = size43_class_of(cur);
                 if (c >= 0)
                     g_size43_class = c;
-            } else if (size43_aspect_value(mgr) == 2) {
-                /* The firmware value table (model 0xd) has no 4:3 row, so its getValue fails even though the
-                 * size class was stored; report the 4:3 value of the stored class instead. */
-                cur = g_size43_vals[g_size43_class];
-                *out_val = cur;
-                r = 1;
-            }
-            if (cur != last) {
-                last = cur;
-                a7r3_log_hex("SDK_SZGET=", ((unsigned long)((unsigned)cur & 0xffffu) << 8) | ((unsigned)r & 0xffu));
+            } else {
+                int sv = size43_val_for(size43_aspect_value(mgr), g_size43_class);
+                if (sv >= 0) {
+                    /* The firmware value table (model 0xd) has no 4:3 row, so its getValue fails even though
+                     * the size class was stored; report the 4:3 value of the stored class instead. */
+                    *out_val = sv;
+                    r = 1;
+                }
             }
         }
         return r;
@@ -790,7 +805,6 @@ static int mgr_set_value_hook(void *mgr, int proc_id, int val)
             int c = size43_class_of(val);
             if (r && c >= 0)
                 g_size43_class = c;
-            a7r3_log_hex("SDK_SZSET=", ((unsigned long)((unsigned)val & 0xffffu) << 8) | ((unsigned)r & 0xffu));
         }
         return r;
     }
@@ -810,43 +824,7 @@ static int size43_aspect_value(void *mgr)
  * proc 0 even in 4:3, which makes the menu draw dots without labels; unlock them only while 4:3 is active. */
 static int size43_is_our_value(void *mgr, int proc_id, int val)
 {
-    return proc_id == 0 && (val == 0x5b || val == 0x5d || val == 0x5e) && size43_aspect_value(mgr) == 2; /* get_value(3): 3:2=0, 16:9=1, 4:3=2, 1:1=3 */
-}
-
-/* ---- diagnostic probe (log only, never changes a return value): which proc_id asks about the
- * JPEG-size values and what does the real firmware answer? Deduplicated, max 48 distinct lines. */
-static unsigned g_szprobe_seen[48];
-static unsigned g_szprobe_n;
-static int g_szprobe_aspect = -2;
-
-static int szprobe_interesting(int val)
-{
-    return val == 0x56 || val == 0x58 || val == 0x5a || val == 0x5b || val == 0x5d || val == 0x5e;
-}
-
-static void szprobe_log(void *mgr, const char *prefix, int kind, int proc_id, int val, int ret)
-{
-    unsigned key = ((unsigned)kind << 28) | (((unsigned)proc_id & 0xfffu) << 16) |
-                   (((unsigned)val & 0xffu) << 8) | ((unsigned)ret & 0xffu);
-    unsigned i;
-    int asp;
-
-    if (!szprobe_interesting(val))
-        return;
-    asp = size43_aspect_value(mgr);
-    if (asp != g_szprobe_aspect) {
-        g_szprobe_aspect = asp;
-        a7r3_log_hex("SDK_SZPROBE_ASPECT=", (unsigned long)(unsigned)asp);
-    }
-    key ^= ((unsigned)(asp & 0xf) << 24);
-    for (i = 0u; i < g_szprobe_n; i++)
-        if (g_szprobe_seen[i] == key)
-            return;
-    if (g_szprobe_n >= 48u)
-        return;
-    g_szprobe_seen[g_szprobe_n++] = key;
-    a7r3_log_hex(prefix, ((unsigned long)((unsigned)proc_id & 0xfffu) << 16) |
-                         ((unsigned long)((unsigned)val & 0xffu) << 8) | ((unsigned)ret & 0xffu));
+    return proc_id == 0 && size43_owns(size43_aspect_value(mgr), val); /* get_value(3): 3:2=0, 16:9=1, 4:3=2, 1:1=3 */
 }
 
 __attribute__((noinline))
@@ -868,7 +846,6 @@ static int mgr_is_grayout_val_hook(void *mgr, int proc_id, int val)
         return 0;
     {
         int r = g_real_is_grayout_val(mgr, proc_id, val);
-        szprobe_log(mgr, "SDK_SZPROBE_GRAY=", 1, proc_id, val, r);
         if (size43_is_our_value(mgr, proc_id, val))
             return 0;
         return r;
@@ -895,7 +872,6 @@ static int mgr_is_disable_val_hook(void *mgr, int proc_id, int val)
         return 0;
     {
         int r = g_real_is_disable_val(mgr, proc_id, val);
-        szprobe_log(mgr, "SDK_SZPROBE_DIS=", 2, proc_id, val, r);
         if (size43_is_our_value(mgr, proc_id, val))
             return 0;
         return r;
@@ -930,7 +906,7 @@ static int mgr_exec_hook(void *mgr, int proc_id)
 }
 
 /* =========================================================================
- * Native 4:3 & 1:1 Aspect Ratio Unlock (per-instance + getSubNode vtable hook)
+ * Native 4:3 Aspect Ratio Unlock (1:1 deliberately not exposed) (per-instance + getSubNode vtable hook)
  * ========================================================================= */
 
 static void aspect_lock_acquire(void)
@@ -998,26 +974,14 @@ static void aspect43_11_upgrade_node(struct cmn_setting_node *node)
         slot->node43.physical = 3;
         slot->node43.state = 1u;
 
-        slot->node11.vptr = c0->vptr;
-        slot->node11.children = NULL;
-        slot->node11.count = 0;
-        slot->node11.properties = (const struct cmn_setting_props *)(g_cc_base + CC_ASPECT_1_1_PROPS_OFF);
-        slot->node11.parent = node;
-        slot->node11.depth = child_depth;
-        slot->node11.selected = -1;
-        slot->node11.selectable = 4;
-        slot->node11.physical = 4;
-        slot->node11.state = 1u;
-
-        slot->children4[0] = (void *)c0;
-        slot->children4[1] = (void *)c1;
-        slot->children4[2] = &slot->node43;
-        slot->children4[3] = &slot->node11;
+        slot->children3[0] = (void *)c0;
+        slot->children3[1] = (void *)c1;
+        slot->children3[2] = &slot->node43;
 
         a7r3_dsb();
-        node->children = slot->children4;
+        node->children = slot->children3;
         a7r3_dsb();
-        node->count = 4;
+        node->count = 3; /* 1:1 stays hidden: the RTOS capture pipeline hangs the camera on 1:1 */
         a7r3_dsb();
         patched = 1;
     }
@@ -1281,31 +1245,8 @@ __attribute__((noinline))
 static int size_handler_isdis_val_hook(void *self, int val)
 {
     int r = g_real_size_h_isdis_val(self, val);
-    if (r && g_size_mgr_obj && (val == 0x5b || val == 0x5d || val == 0x5e) &&
-        size43_aspect_value(g_size_mgr_obj) == 2) {
-        static unsigned n_allow;
-        static int diag_done;
-        if (n_allow < 3u) {
-            n_allow++;
-            a7r3_log_hex("SDK_SZH_ALLOW=", (unsigned long)(unsigned)val);
-        }
-        if (!diag_done && g_vu2_base) {
-            /* read-only getters of the proc-0 handler: stored aspect (key 0x156), mode, model code, and the
-             * value the handler computes for size class 0/1/2 (0x69 = invalid) */
-            int (*f_asp)(void *) = (int (*)(void *))(uintptr_t)(g_vu2_base + 0x0044b274UL + 1UL);
-            int (*f_mode)(void *) = (int (*)(void *))(uintptr_t)(g_vu2_base + 0x0044b2f8UL + 1UL);
-            int (*f_model)(void) = (int (*)(void))(uintptr_t)(g_vu2_base + 0x0028bb94UL + 1UL);
-            int (*f_cur)(void *, int) = (int (*)(void *, int))(uintptr_t)(g_vu2_base + 0x0044b8f4UL + 1UL);
-            diag_done = 1;
-            a7r3_log_hex("SDK_SZH_ASP=", (unsigned long)(unsigned)f_asp(self));
-            a7r3_log_hex("SDK_SZH_MODE=", (unsigned long)(unsigned)f_mode(self));
-            a7r3_log_hex("SDK_SZH_MODEL=", (unsigned long)(unsigned)f_model());
-            a7r3_log_hex("SDK_SZH_CUR=", ((unsigned long)(unsigned)f_cur(self, 0) << 16) |
-                                         ((unsigned long)(unsigned)f_cur(self, 1) << 8) |
-                                         (unsigned long)(unsigned)f_cur(self, 2));
-        }
+    if (r && g_size_mgr_obj && size43_owns(size43_aspect_value(g_size_mgr_obj), val))
         return 0;
-    }
     return r;
 }
 
