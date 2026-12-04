@@ -20,6 +20,7 @@ NEVER touches nflashaB0 (boot partition) or the partition table.
 from __future__ import annotations
 
 import argparse
+import os
 import hashlib
 import sys
 from pathlib import Path
@@ -42,7 +43,10 @@ WINDOW_OFFSET = 0x00345AFE
 EXPECTED_ORIG_WINDOW = ORIG_BYTES
 EXPECTED_PATCHED_WINDOW = PATCH_BYTES
 
-DEFAULT_INPUT = r"D:\TOOLS\sony-a7r3-creative-studio-main\hud-dual-display\extraction\fat_files\partition_3\av-cam.bin"
+DEFAULT_INPUT = os.environ.get(
+    "A7R3_AVCAM_ORIG",
+    str(Path(__file__).resolve().parent.parent / "firmware" / "partition_3" / "av-cam.bin"),
+)
 DEFAULT_OUTPUT = Path(__file__).resolve().parent / "out" / "av-cam_14bit_bulb.bin"
 
 

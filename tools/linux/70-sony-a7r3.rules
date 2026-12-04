@@ -1,0 +1,9 @@
+# udev rules for Sony ILCE-7RM3 (a7r3) USB access without root.
+# Install:  sudo cp tools/linux/70-sony-a7r3.rules /etc/udev/rules.d/
+#           sudo udevadm control --reload-rules && sudo udevadm trigger
+# Then re-plug the camera. User must be in the `plugdev` group.
+#
+# 0bff = Mass Storage mode, 0336 / 02a9 = Service Mode (after the tool switches the camera)
+SUBSYSTEM=="usb", ATTR{idVendor}=="054c", ATTR{idProduct}=="0bff", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="054c", ATTR{idProduct}=="0336", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="054c", ATTR{idProduct}=="02a9", MODE="0660", GROUP="plugdev", TAG+="uaccess"

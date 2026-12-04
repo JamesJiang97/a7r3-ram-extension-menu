@@ -238,7 +238,7 @@ def main() -> int:
         "-shared",
         "-fPIC",
         "-O2",
-        f"-fuse-ld={lld}",
+        f"--ld-path={lld}",
         "-nostdlib",
         "-ffreestanding",
         "-fno-builtin",
