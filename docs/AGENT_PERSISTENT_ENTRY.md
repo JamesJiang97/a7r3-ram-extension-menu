@@ -107,7 +107,7 @@ LUT 功能依赖内核模块 `a7r3_fl4.ko`。插件在 EXEC 之后、LUT 安装�
 
 1. `/proc/modules` 已有 `a7r3_fl4`：直接返回，日志 `SDK_KMOD=ALREADY`。
 2. 从卡上读取 `A7R3EXT\LUT_PRB.KO`（只读探针），校验 ARM32 ET_REL，然后 `init_module`。
-3. 读取内核日志，只看最后一次探针运行（从 `a7r3_lut_probe: syms` 开始）：必须有 `verified 6/6 sites`，且不能有 `MISMATCH` 或 `unreadable`。否则日志 `SDK_KMOD=PROBE_FAIL`。
+3. 读取内核日志，只看最后一次探针运行（从 `a7r3_lut_probe: syms` 开始）：必须有 `verified X/X sites`（X 为全部点位数，且 X ≥ 6，即全部点位都匹配），且不能有 `MISMATCH` 或 `unreadable`。否则日志 `SDK_KMOD=PROBE_FAIL`。
 4. 无论结果如何，都用 `delete_module` 卸载探针。
 5. 读取 `A7R3EXT\FL4.KO`，校验后 `init_module`，确认 `/proc/modules` 中出现 `a7r3_fl4`，日志 `SDK_KMOD=FL4_OK`。
 
@@ -119,6 +119,8 @@ LUT 功能依赖内核模块 `a7r3_fl4.ko`。插件在 EXEC 之后、LUT 安装�
 |---|---|---|
 | `A7R3EXT\LUT_PRB.KO` | `prebuilt/a7r3_lut_probe.ko`（3856 B）| `5b1e86873c28c1be5c9f8bdb2e87dcfa4bb13c8a154fd27627473921cd49fdff` |
 | `A7R3EXT\FL4.KO` | `prebuilt/a7r3_fl4.ko`（17408 B）| `aed986988b4fd487b8b9fd8af18e6c48c2698dce420d9b6f07c700f4c48ab4d6` |
+
+> 注意（2026-12-04 合并 `feat/native-tab7-a1` 后）：上表是卡上**旧版**内核模块（6 点位探针）。源码已更新为 10 点位探针，并新增 bulb14 / aspect43 的内核侧支持。用 `python3 -I tools/build_lut_kmod.py --llvm-bin /usr/bin` 重建后得到 `build/a7r3_lut_probe.ko`（sha `cb58db27…`）、`build/a7r3_fl4.ko`（sha `4d42dcca…`）、`build/a7r3_bulb14.ko`。这些新构建**尚未复制到卡上，也未在相机上测试**。
 
 **性质与风险**
 - 这是内核代码，不是用户态库。出错可能导致内核 oops，相机会重启（cmdline 中 `exception.reboot=1`）。

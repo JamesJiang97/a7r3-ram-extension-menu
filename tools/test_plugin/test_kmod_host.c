@@ -1,7 +1,7 @@
 /* Host test for the card-side kernel module gate in src/modules/a7r3_kmod.c.
  * No kernel, no SD card: init_module / delete_module / syslog / /proc/modules / the SD read are mocked.
  *
- * Checks: a7r3_fl4 is only loaded after the probe reports "verified 6/6 sites" for its own run, with no
+ * Checks: a7r3_fl4 is only loaded after the probe reports "verified X/X sites" (X >= 6) for its own run, with no
  * MISMATCH / unreadable line; every other path leaves the kernel untouched or unloads the probe again.
  *
  * Build and run (from the repo root):
@@ -221,6 +221,25 @@ static const char *LOG_STALE_BAD =
     "<6>a7r3_lut_probe: ORIL @635c6004 MISMATCH byte[0]=00 expect=4f\n"
     "<6>a7r3_lut_probe: verified 5/6 sites\n";
 
+static const char *LOG_10OF10 =
+    "<6>a7r3_lut_probe: syms sct=c0008000 vm=c0100000\n"
+    "<6>a7r3_lut_probe: BULB14 @635c6000 MATCH_ORIG (96B)\n"
+    "<6>a7r3_lut_probe: SA_ASPECT @635c7000 MATCH_ORIG (8B)\n"
+    "<6>a7r3_lut_probe: verified 10/10 sites\n";
+
+static const char *LOG_9OF10_CLEAN =
+    "<6>a7r3_lut_probe: syms sct=c0008000 vm=c0100000\n"
+    "<6>a7r3_lut_probe: BULB14 @635c6000 MATCH_ORIG (96B)\n"
+    "<6>a7r3_lut_probe: verified 9/10 sites\n";
+
+static const char *LOG_12OF10 =
+    "<6>a7r3_lut_probe: syms sct=c0008000 vm=c0100000\n"
+    "<6>a7r3_lut_probe: verified 12/10 sites\n";
+
+static const char *LOG_5OF5 =
+    "<6>a7r3_lut_probe: syms sct=c0008000 vm=c0100000\n"
+    "<6>a7r3_lut_probe: verified 5/5 sites\n";
+
 static void reset(void)
 {
     memset(mock_klog, 0, sizeof(mock_klog));
@@ -295,6 +314,30 @@ int main(void)
     probe_log = LOG_5OF6_CLEAN;
     ret = a7r3_kmod_ensure_fl4();
     CHECK(ret == 0 && !fl4_loaded, "S5b: clean 5/6 must block fl4");
+
+    /* S5c: a clean 10/10 run (the current probe, 10 sites) must pass. */
+    reset();
+    probe_log = LOG_10OF10;
+    ret = a7r3_kmod_ensure_fl4();
+    CHECK(ret == 1 && fl4_loaded, "S5c: clean 10/10 must load fl4");
+
+    /* S5d: 9/10 must block fl4 (every site must match, not just most). */
+    reset();
+    probe_log = LOG_9OF10_CLEAN;
+    ret = a7r3_kmod_ensure_fl4();
+    CHECK(ret == 0 && !fl4_loaded, "S5d: clean 9/10 must block fl4");
+
+    /* S5e: X greater than Y is malformed and must block fl4. */
+    reset();
+    probe_log = LOG_12OF10;
+    ret = a7r3_kmod_ensure_fl4();
+    CHECK(ret == 0 && !fl4_loaded, "S5e: 12/10 must block fl4");
+
+    /* S5f: fewer than 6 sites (even all matching) must block fl4. */
+    reset();
+    probe_log = LOG_5OF5;
+    ret = a7r3_kmod_ensure_fl4();
+    CHECK(ret == 0 && !fl4_loaded, "S5f: 5/5 must block fl4");
 
     /* S6: 6/6 but a MISMATCH line in the same run -> fail. */
     reset();

@@ -11,7 +11,8 @@
 #define KMOD_PROBE_NAME     "a7r3_lut_probe"
 #define KMOD_FL4_NAME       "a7r3_fl4"
 #define KMOD_PROBE_MARK     "a7r3_lut_probe: syms "
-#define KMOD_PROBE_OK       "verified 6/6 sites"
+#define KMOD_PROBE_VERIFIED "verified "   /* "verified X/Y sites": X must equal Y, Y >= KMOD_PROBE_MIN_SITES */
+#define KMOD_PROBE_MIN_SITES 6u
 #define KMOD_PROBE_BAD_1    "MISMATCH"
 #define KMOD_PROBE_BAD_2    "unreadable"
 
@@ -137,12 +138,30 @@ static unsigned kmod_read_log(void)
     return (unsigned)r;
 }
 
-/* Gate on the latest probe run only: the text from its "syms" line onward must say 6/6 and nothing bad. */
+/* Parse the decimal number at t[*pos], advancing *pos. Returns 0 when there are no digits. */
+static int kmod_parse_uint(const char *t, unsigned tn, unsigned *pos, unsigned *out)
+{
+    unsigned v = 0u;
+    unsigned digits = 0u;
+
+    while (*pos < tn && t[*pos] >= '0' && t[*pos] <= '9') {
+        v = v * 10u + (unsigned)(t[*pos] - '0');
+        (*pos)++;
+        digits++;
+    }
+    *out = v;
+    return digits != 0u;
+}
+
+/* Gate on the latest probe run only: the text from its "syms" line onward must contain
+ * "verified X/Y sites" with X == Y and Y >= KMOD_PROBE_MIN_SITES, and no bad line. */
 static int kmod_probe_gate_ok(const char *log, unsigned n)
 {
     int start = kmod_rfind(log, n, KMOD_PROBE_MARK);
     const char *tail;
     unsigned tn;
+    int at;
+    unsigned pos, ok_sites, total_sites;
 
     if (start < 0)
         return 0;
@@ -152,7 +171,18 @@ static int kmod_probe_gate_ok(const char *log, unsigned n)
         return 0;
     if (kmod_find_from(tail, tn, KMOD_PROBE_BAD_2, 0u) >= 0)
         return 0;
-    return kmod_find_from(tail, tn, KMOD_PROBE_OK, 0u) >= 0;
+    at = kmod_find_from(tail, tn, KMOD_PROBE_VERIFIED, 0u);
+    if (at < 0)
+        return 0;
+    pos = (unsigned)at + kmod_str_len(KMOD_PROBE_VERIFIED);
+    if (!kmod_parse_uint(tail, tn, &pos, &ok_sites))
+        return 0;
+    if (pos >= tn || tail[pos] != '/')
+        return 0;
+    pos++;
+    if (!kmod_parse_uint(tail, tn, &pos, &total_sites))
+        return 0;
+    return ok_sites == total_sites && total_sites >= KMOD_PROBE_MIN_SITES;
 }
 
 int a7r3_kmod_ensure_fl4(void)

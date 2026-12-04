@@ -6,6 +6,7 @@ build/
 *.ko
 !prebuilt/a7r3_fl4.ko
 !prebuilt/a7r3_lut_probe.ko
+!prebuilt/a7r3_bulb14.ko
 *.o
 *.elf
 *.bin

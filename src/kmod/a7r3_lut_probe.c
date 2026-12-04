@@ -1,5 +1,7 @@
 /* Stage 1: Read-only kernel & av-cam.bin verification probe for A7R3 v3.10. */
 #include <stdint.h>
+#include "a7r3_bulb14_data.h"
+#include "a7r3_aspect43_data.h"
 
 extern unsigned long kallsyms_lookup_name(const char *name);
 extern int printk(const char *fmt, ...);
@@ -10,6 +12,34 @@ static int probe_read_bytes(long (*pkr)(void *, const void *, unsigned long),
     if (pkr)
         return (int)pkr(out, (const void *)(uintptr_t)addr, len);
     return -1;
+}
+
+static int check_bulb14_site(long (*pkr)(void *, const void *, unsigned long))
+{
+    uint8_t buf[A7R3_BULB14_LEN];
+    int rc = probe_read_bytes(pkr, A7R3_BULB14_VA, buf, A7R3_BULB14_LEN);
+    unsigned int i;
+
+    if (rc != 0) {
+        printk("a7r3_lut_probe: BULB14 @%08x unreadable rc=%d\n", A7R3_BULB14_VA, rc);
+        return 0;
+    }
+    if (a7r3_bulb14_bytes_eq(buf, A7R3_BULB14_ORIG, A7R3_BULB14_LEN)) {
+        printk("a7r3_lut_probe: BULB14 @%08x MATCH_ORIG (96B)\n", A7R3_BULB14_VA);
+        return 1;
+    }
+    if (a7r3_bulb14_bytes_eq(buf, A7R3_BULB14_PATCH, A7R3_BULB14_LEN)) {
+        printk("a7r3_lut_probe: BULB14 @%08x MATCH_PATCHED (96B)\n", A7R3_BULB14_VA);
+        return 1;
+    }
+    for (i = 0u; i < A7R3_BULB14_LEN; i++) {
+        if (buf[i] != A7R3_BULB14_ORIG[i]) {
+            printk("a7r3_lut_probe: BULB14 @%08x MISMATCH byte[%u]=%02x expect=%02x\n",
+                   A7R3_BULB14_VA, i, buf[i], A7R3_BULB14_ORIG[i]);
+            break;
+        }
+    }
+    return 0;
 }
 
 static int check_site(long (*pkr)(void *, const void *, unsigned long),
@@ -36,6 +66,71 @@ static int check_site(long (*pkr)(void *, const void *, unsigned long),
     }
     printk("a7r3_lut_probe: %s @%08x MATCH (%luB)\n", name, addr, len);
     return 1;
+}
+
+static int check_sa_aspect_site(long (*pkr)(void *, const void *, unsigned long))
+{
+    uint8_t buf[A7R3_SA_ASPECT_LEN];
+    int rc = probe_read_bytes(pkr, A7R3_SA_ASPECT_VA, buf, A7R3_SA_ASPECT_LEN);
+
+    if (rc != 0) {
+        printk("a7r3_lut_probe: SA_ASPECT @%08x unreadable rc=%d\n", A7R3_SA_ASPECT_VA, rc);
+        return 0;
+    }
+    if (a7r3_aspect43_bytes_eq(buf, A7R3_SA_ASPECT_ORIG, A7R3_SA_ASPECT_LEN)) {
+        printk("a7r3_lut_probe: SA_ASPECT @%08x MATCH_ORIG (8B)\n", A7R3_SA_ASPECT_VA);
+        return 1;
+    }
+    if (a7r3_aspect43_bytes_eq(buf, A7R3_SA_ASPECT_PATCH, A7R3_SA_ASPECT_LEN)) {
+        printk("a7r3_lut_probe: SA_ASPECT @%08x MATCH_PATCHED (8B)\n", A7R3_SA_ASPECT_VA);
+        return 1;
+    }
+    printk("a7r3_lut_probe: SA_ASPECT @%08x MISMATCH %02x%02x%02x%02x %02x%02x%02x%02x\n",
+           A7R3_SA_ASPECT_VA, buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]);
+    return 0;
+}
+
+static int check_basecrop43_site(long (*pkr)(void *, const void *, unsigned long))
+{
+    uint32_t words[6];
+    int rc = probe_read_bytes(pkr, A7R3_BASECROP_43_VA, (uint8_t *)words, sizeof(words));
+
+    if (rc != 0) {
+        printk("a7r3_lut_probe: BASECROP_43 @%08x unreadable rc=%d\n", A7R3_BASECROP_43_VA, rc);
+        return 0;
+    }
+    if (words[0] == A7R3_BASECROP_43_IDS[0] &&
+        words[2] == A7R3_BASECROP_43_IDS[1] &&
+        words[4] == A7R3_BASECROP_43_IDS[2]) {
+        printk("a7r3_lut_probe: BASECROP_43 @%08x MATCH_IDS dims=%08x,%08x,%08x\n",
+               A7R3_BASECROP_43_VA, words[1], words[3], words[5]);
+        return 1;
+    }
+    printk("a7r3_lut_probe: BASECROP_43 @%08x MISMATCH ids=%08x,%08x,%08x\n",
+           A7R3_BASECROP_43_VA, words[0], words[2], words[4]);
+    return 0;
+}
+
+static int check_backup_read_site(long (*pkr)(void *, const void *, unsigned long))
+{
+    uint8_t buf[A7R3_BACKUP_READ_LEN];
+    int rc = probe_read_bytes(pkr, A7R3_BACKUP_READ_VA, buf, A7R3_BACKUP_READ_LEN);
+
+    if (rc != 0) {
+        printk("a7r3_lut_probe: BACKUP_READ @%08x unreadable rc=%d\n", A7R3_BACKUP_READ_VA, rc);
+        return 0;
+    }
+    if (a7r3_aspect43_bytes_eq(buf, A7R3_BACKUP_READ_ORIG, A7R3_BACKUP_READ_LEN)) {
+        printk("a7r3_lut_probe: BACKUP_READ @%08x MATCH_ORIG (20B)\n", A7R3_BACKUP_READ_VA);
+        return 1;
+    }
+    if (a7r3_aspect43_bytes_eq(buf + 12u, A7R3_BACKUP_READ_ORIG + 12u, A7R3_BACKUP_READ_LEN - 12u)) {
+        printk("a7r3_lut_probe: BACKUP_READ @%08x MATCH_HOOKED (tail 8B)\n", A7R3_BACKUP_READ_VA);
+        return 1;
+    }
+    printk("a7r3_lut_probe: BACKUP_READ @%08x MISMATCH head=%02x%02x%02x%02x\n",
+           A7R3_BACKUP_READ_VA, buf[0], buf[1], buf[2], buf[3]);
+    return 0;
 }
 
 int init_module(void)
@@ -84,7 +179,11 @@ int init_module(void)
     matches += check_site(pkr, "PGAMMA_VA",  0x63da8dccu, pgamma_orig, sizeof(pgamma_orig));
     matches += check_site(pkr, "GAMMA_SITE", 0x63db22d8u, gsite_orig,  sizeof(gsite_orig));
     matches += check_site(pkr, "GAMMA_CAVE", 0x63db7984u, gcave_orig,  sizeof(gcave_orig));
-    printk("a7r3_lut_probe: verified %d/6 sites\n", matches);
+    matches += check_bulb14_site(pkr);
+    matches += check_sa_aspect_site(pkr);
+    matches += check_basecrop43_site(pkr);
+    matches += check_backup_read_site(pkr);
+    printk("a7r3_lut_probe: verified %d/10 sites\n", matches);
     return 0;
 }
 

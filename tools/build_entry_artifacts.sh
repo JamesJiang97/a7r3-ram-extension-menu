@@ -58,7 +58,9 @@ build_plugin() {
     "$src/core/a7r3_sys.c" "$src/core/a7r3_fb.c" "$src/core/a7r3_draw.c" "$src/core/a7r3_input.c" \
     "$src/modules/a7r3_dual_hud.c" "$src/modules/a7r3_pb_focus.c" "$src/modules/a7r3_shutter_sfx.c" \
     "$src/modules/a7r3_menu_touch.c" "$src/modules/a7r3_gesture.c" "$src/modules/a7r3_frame_mask.c" \
-    "$src/modules/a7r3_lut.c" "$src/modules/a7r3_kmod.c" "$src/modules/a7r3_native_tab7.c" "$src/entries/demo_native_tab7.c"
+    "$src/modules/a7r3_lut.c" "$src/modules/a7r3_kmod.c" "$src/modules/a7r3_bulb14.c" \
+    "$src/modules/a7r3_aspect43.c" "$src/modules/a7r3_wifi5g.c" \
+    "$src/modules/a7r3_native_tab7.c" "$src/entries/demo_native_tab7.c"
   echo "[+] $out sha256 $(sha256sum "$out" | cut -d' ' -f1)"
   echo "[i] plugin is built from the working tree src/ (merged with origin/main); compare with the expected hash recorded in docs/AGENT_PERSISTENT_ENTRY.md"
 }

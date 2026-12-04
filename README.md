@@ -236,7 +236,7 @@ ffmpeg -i input.mp3 -c:a pcm_s16le -ar 24000 -ac 1 shutter_custom.wav
 
 双击 [`一键注入拓展菜单.bat`](一键注入拓展菜单.bat) 或运行 `python tools/a7r3_addon_console.py one-click` 时，现已**默认自动部署** `a7r3_fl4.ko` 与内置 18 组风格包 [`prebuilt/default-18.bin`](prebuilt/default-18.bin)，同步作用于实时取景、EVF 与直出 JPEG，**不改动任何 Flash 分区**：
 
-1. **只读探针预检（可选，确认 6/6 点位匹配）**：
+1. **只读探针预检（可选，确认全部点位匹配（当前探针为 10/10））**：
    ```powershell
    python tools/deploy_ram.py probe-lut
    ```

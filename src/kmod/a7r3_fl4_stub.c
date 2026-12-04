@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "a7r3_fl4_abi.h"
 #include "a7r3_fl4_data.h"
+#include "a7r3_aspect43_data.h"
 
 extern volatile uint32_t a7r3_last_sampled[A7R3_HOOK_COUNT];
 extern volatile uint32_t a7r3_obs_preview_seg[9];
@@ -13,6 +14,8 @@ extern volatile uint32_t a7r3_gamma_applied[2];
 extern volatile uint32_t a7r3_gamma_bypassed[2];
 extern volatile uint32_t a7r3_obs_preview_native[96];
 extern volatile uint32_t a7r3_obs_preview_nat_ok;
+extern volatile uint32_t a7r3_aspect43_enabled;
+extern volatile uint32_t a7r3_aspect43_bk_hits;
 extern void a7r3_read_snapshot(A7r3LiveSnapshot *snapshot);
 
 static inline void st16(uint32_t a, uint16_t v)
@@ -233,4 +236,24 @@ __attribute__((naked, noinline)) void preview_gamma_entry(void)
         "ldr r12, =0x63da8ddf\n"    /* 0x7e2dde | 1 */
         "bx r12\n"
     );
+}
+
+/* ---- Hook 5: RTOS BackupRead (0x635e470c) Pure-RAM 4:3 Virtualization ---- */
+int a7r3_backup_read_entry(uint32_t id, void *out_buf)
+{
+    uint32_t p0, p1, fn;
+    unsigned int len = 0u;
+
+    if (a7r3_aspect43_enabled && out_buf &&
+        a7r3_aspect43_lookup(id, out_buf, &len)) {
+        a7r3_aspect43_bk_hits++;
+        return (int)len;
+    }
+
+    p0 = *(volatile uint32_t *)(uintptr_t)A7R3_BACKUP_READ_GOT_PTR;
+    p1 = p0 ? *(volatile uint32_t *)(uintptr_t)(p0 + 0x14u) : 0u;
+    fn = p1 ? *(volatile uint32_t *)(uintptr_t)(p1 + 0x298u) : 0u;
+    if (!fn)
+        return -1;
+    return ((int (*)(uint32_t, void *))(uintptr_t)fn)(id, out_buf);
 }
