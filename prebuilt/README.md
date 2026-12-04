@@ -4,8 +4,8 @@
 
 - **文件**：`demo_native_tab7_ram.so`
 - **对应版本**：`v2.2.2-native-tab7`（源码入口 [`src/entries/demo_native_tab7.c`](../src/entries/demo_native_tab7.c)）
-- **文件大小**：`117,592 bytes`
-- **SHA-256**：`6a939a9b8878202cdc50f106991c361082fc922111a671c0009a71a11a4b7482`
+- **文件大小**：`123,620 bytes`
+- **SHA-256**：`2a978a0c6e5a9eb6776186f023958bbf84612772b7692032269534a94679fca1`
 
 ## 合规与使用说明
 
