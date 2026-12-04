@@ -71,6 +71,7 @@ HOOK_CHECKS = (
     ("SDK_PB_HOOKS=0x1", "相册显示焦点位置钩子"),
     ("SDK_SFX_INSTALL_OK", "自定义电子快门音效钩子"),
     ("SDK_MTOUCH_HOOKS=0x1", "原生菜单触摸控制钩子"),
+    ("SDK_ASPECT43_11_VTHOOK=0x1", "原生 4:3 / 1:1 纵横比菜单解锁钩子"),
 )
 
 RESTORE_MARKERS = (
@@ -171,6 +172,10 @@ def print_hook_summary(log_text: str) -> None:
         ok = token in seg
         mark = "[OK]" if ok else "[--]"
         print(f"  {mark} {desc} ({token})")
+    for line in seg.splitlines():
+        s = line.strip()
+        if "SDK_ASPECT43_11_" in s:
+            print(f"  [AR] {s}")
     if "SDK_DUAL_NO_LOCAL_PAYLOAD" in seg:
         print(
             "  [NOTE] 未提供本地 a7r3_dual_hud_payload.local.h，水平仪与直方图同显已置灰禁用（纯透传）。\n"

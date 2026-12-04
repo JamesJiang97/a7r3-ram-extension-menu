@@ -35,6 +35,26 @@
 #define LIBOBJ_ICON_SET_FILTER       0x003cfe91UL /* Thumb: GEN_Icon::setImageFilter(bool) */
 #define LIBOBJ_RES_GET_IMG_SIZE      0x005c63e5UL /* Thumb: ResourceManager::getImageSize */
 
+/* Verified A7R3 v3.10 CautionConfig.so offsets */
+#define CC_ASPECT_VTABLE_GETSUB_SLOT  0x00905300UL /* _ZTV37CmnViewSettingNodeStlImageAspectRatio + 0xf8 (vt+0xf0) */
+#define CC_GETSUB_REAL                0x00673997UL /* _ZN18CmnViewSettingNode10getSubNodeEPPPS_Ri (Thumb) */
+#define CC_ASPECT_ROOT_OFF            0x00a5cac0UL /* cmnViewSettingNodeRootStlImageAspectRatio */
+#define CC_ASPECT_ROOT_PROPS_OFF      0x00a101f0UL /* cmnViewSettingPropertiesStlImageAspectRatioRoot */
+#define CC_ASPECT_3_2_PROPS_OFF       0x009d09c8UL /* cmnViewSettingPropertiesStlImageAspectRatioThree_Two */
+#define CC_ASPECT_16_9_PROPS_OFF      0x00a39170UL /* cmnViewSettingPropertiesStlImageAspectRatioSixteen_Nine */
+#define CC_ASPECT_4_3_PROPS_OFF       0x00a1fae8UL /* cmnViewSettingPropertiesStlImageAspectRatioFour_Three */
+#define CC_ASPECT_1_1_PROPS_OFF       0x00a20ae0UL /* cmnViewSettingPropertiesStlImageAspectRatioOne_One */
+#define ASPECT_PATCH_MAX              16u
+#define CC_SIZE_VTABLE_GETSUB_SLOT    0x0093f198UL /* CmnViewSettingNodeStillImageSize vtable getSubNode slot */
+#define CC_SIZE_ROOT_OFF              0x00a5b414UL /* cmnViewSettingNodeRootStillImageSize */
+#define CC_SIZE_ROOT_PROPS_OFF        0x009d4cf0UL /* StillImageSize node properties (node->properties) */
+#define CC_SIZE_SRC_L_OFF             0x00a23b78UL /* ..._L_38M: 4:3 Large 7072x5304 */
+#define CC_SIZE_SRC_M_OFF             0x009eaa48UL /* ..._M_16M: 4:3 Medium 4592x3448 */
+#define CC_SIZE_SRC_S_OFF             0x009bd910UL /* ..._S_9_4M: 4:3 Small 3536x2656 */
+#define CC_SIZE_ORIG_COUNT            12
+#define CC_SIZE_ADD_COUNT             3
+#define SIZE_PATCH_MAX                16u
+
 #define SONY_TAB7_BG_NORM            0x0205d9b5u
 #define SONY_TAB7_FG_ICON            0x0205cb79u
 
@@ -134,6 +154,8 @@ typedef int (*mgr_set_value_fn)(void *mgr, int proc_id, int val);
 typedef int (*mgr_query_fn)(void *mgr, int proc_id);
 typedef int (*mgr_query_val_fn)(void *mgr, int proc_id, int val);
 typedef int (*mgr_exec_fn)(void *mgr, int proc_id);
+typedef int (*aspect_getsub_fn)(struct cmn_setting_node *self,
+                                void ***out_children, int *out_count);
 
 /* Hook state */
 static int g_tab7_installed;
@@ -144,6 +166,25 @@ static struct cmn_setting_node *g_root_node;
 static void **g_orig_root_children;
 static int g_orig_root_count;
 static void *g_root_children7[7];
+
+struct aspect_patch_slot {
+    struct cmn_setting_node *node;
+    void **orig_children;
+    int orig_count;
+    void *children4[4];
+    struct cmn_setting_node node43;
+    struct cmn_setting_node node11;
+};
+
+static unsigned long g_cc_base;
+static volatile unsigned long *g_aspect_getsub_slot;
+static unsigned long g_orig_aspect_getsub;
+static aspect_getsub_fn g_real_aspect_getsub;
+static volatile unsigned g_aspect_lock;
+static struct aspect_patch_slot g_aspect_slots[ASPECT_PATCH_MAX];
+static unsigned g_aspect_slot_cnt;
+
+static void aspect43_11_upgrade_node(struct cmn_setting_node *node);
 
 static volatile unsigned long *g_mlt_update_slot;
 static unsigned long g_orig_mlt_update;
@@ -535,6 +576,14 @@ static int tab7_popup_open_hook(void *popup, void *open_info, void *node)
         int cnt = a7r3_shutter_sfx_rescan_sd_sync();
         format_scan_strings(cnt);
     }
+    if (node && g_cc_base) {
+        struct cmn_setting_node *snode = (struct cmn_setting_node *)node;
+        if (a7r3_pm_readable(snode, sizeof(*snode)) &&
+            snode->count == 2 &&
+            snode->properties == (const struct cmn_setting_props *)(g_cc_base + CC_ASPECT_ROOT_PROPS_OFF)) {
+            aspect43_11_upgrade_node(snode);
+        }
+    }
     return g_real_popup_open(popup, open_info, node);
 }
 
@@ -617,6 +666,22 @@ static int is_ext_proc(int proc_id)
     return proc_id >= PROC_ID_EXT_BASE && proc_id <= PROC_ID_EXT_MAX;
 }
 
+static int size43_aspect_value(void *mgr);
+
+/* JPEG-size class (0=L,1=M,2=S) of a proc-0 value id, -1 if not a still-image size we track. */
+static int size43_class_of(int val)
+{
+    switch (val) {
+    case 0x56: case 0x5b: case 0x5c:             return 0;
+    case 0x57: case 0x58: case 0x5d:             return 1;
+    case 0x59: case 0x5a: case 0x5e: case 0x5f:  return 2;
+    default:                                      return -1;
+    }
+}
+
+static const int g_size43_vals[3] = { 0x5b, 0x5d, 0x5e };
+static int g_size43_class;
+
 __attribute__((noinline))
 static int mgr_get_value_hook(void *mgr, int proc_id, int *out_val)
 {
@@ -654,7 +719,29 @@ static int mgr_get_value_hook(void *mgr, int proc_id, int *out_val)
             return 1;
         }
     }
-    return g_real_get_value(mgr, proc_id, out_val);
+    {
+        int r = g_real_get_value(mgr, proc_id, out_val);
+        if (proc_id == 0 && out_val) {
+            static int last = -1;
+            int cur = *out_val;
+            if (r) {
+                int c = size43_class_of(cur);
+                if (c >= 0)
+                    g_size43_class = c;
+            } else if (size43_aspect_value(mgr) == 2) {
+                /* The firmware value table (model 0xd) has no 4:3 row, so its getValue fails even though the
+                 * size class was stored; report the 4:3 value of the stored class instead. */
+                cur = g_size43_vals[g_size43_class];
+                *out_val = cur;
+                r = 1;
+            }
+            if (cur != last) {
+                last = cur;
+                a7r3_log_hex("SDK_SZGET=", ((unsigned long)((unsigned)cur & 0xffffu) << 8) | ((unsigned)r & 0xffu));
+            }
+        }
+        return r;
+    }
 }
 
 __attribute__((noinline))
@@ -697,7 +784,69 @@ static int mgr_set_value_hook(void *mgr, int proc_id, int val)
             return 1;
         }
     }
-    return g_real_set_value(mgr, proc_id, val);
+    {
+        int r = g_real_set_value(mgr, proc_id, val);
+        if (proc_id == 0) {
+            int c = size43_class_of(val);
+            if (r && c >= 0)
+                g_size43_class = c;
+            a7r3_log_hex("SDK_SZSET=", ((unsigned long)((unsigned)val & 0xffffu) << 8) | ((unsigned)r & 0xffu));
+        }
+        return r;
+    }
+}
+
+/* Live aspect value from the real firmware (proc 3): 0=4:3, 1=3:2, 2=16:9, 3=1:1; -1 if unavailable.
+ * (get_value returns 1 on success.) */
+static int size43_aspect_value(void *mgr)
+{
+    int v = -1;
+    if (g_real_get_value && g_real_get_value(mgr, 3, &v) && v >= 0 && v <= 3)
+        return v;
+    return -1;
+}
+
+/* The three 4:3 JPEG-size values (L_38M / M_16M / S_9_4M). The firmware reports them as disabled for
+ * proc 0 even in 4:3, which makes the menu draw dots without labels; unlock them only while 4:3 is active. */
+static int size43_is_our_value(void *mgr, int proc_id, int val)
+{
+    return proc_id == 0 && (val == 0x5b || val == 0x5d || val == 0x5e) && size43_aspect_value(mgr) == 2; /* get_value(3): 3:2=0, 16:9=1, 4:3=2, 1:1=3 */
+}
+
+/* ---- diagnostic probe (log only, never changes a return value): which proc_id asks about the
+ * JPEG-size values and what does the real firmware answer? Deduplicated, max 48 distinct lines. */
+static unsigned g_szprobe_seen[48];
+static unsigned g_szprobe_n;
+static int g_szprobe_aspect = -2;
+
+static int szprobe_interesting(int val)
+{
+    return val == 0x56 || val == 0x58 || val == 0x5a || val == 0x5b || val == 0x5d || val == 0x5e;
+}
+
+static void szprobe_log(void *mgr, const char *prefix, int kind, int proc_id, int val, int ret)
+{
+    unsigned key = ((unsigned)kind << 28) | (((unsigned)proc_id & 0xfffu) << 16) |
+                   (((unsigned)val & 0xffu) << 8) | ((unsigned)ret & 0xffu);
+    unsigned i;
+    int asp;
+
+    if (!szprobe_interesting(val))
+        return;
+    asp = size43_aspect_value(mgr);
+    if (asp != g_szprobe_aspect) {
+        g_szprobe_aspect = asp;
+        a7r3_log_hex("SDK_SZPROBE_ASPECT=", (unsigned long)(unsigned)asp);
+    }
+    key ^= ((unsigned)(asp & 0xf) << 24);
+    for (i = 0u; i < g_szprobe_n; i++)
+        if (g_szprobe_seen[i] == key)
+            return;
+    if (g_szprobe_n >= 48u)
+        return;
+    g_szprobe_seen[g_szprobe_n++] = key;
+    a7r3_log_hex(prefix, ((unsigned long)((unsigned)proc_id & 0xfffu) << 16) |
+                         ((unsigned long)((unsigned)val & 0xffu) << 8) | ((unsigned)ret & 0xffu));
 }
 
 __attribute__((noinline))
@@ -717,7 +866,13 @@ static int mgr_is_grayout_val_hook(void *mgr, int proc_id, int val)
         return 1;
     if (is_ext_proc(proc_id))
         return 0;
-    return g_real_is_grayout_val(mgr, proc_id, val);
+    {
+        int r = g_real_is_grayout_val(mgr, proc_id, val);
+        szprobe_log(mgr, "SDK_SZPROBE_GRAY=", 1, proc_id, val, r);
+        if (size43_is_our_value(mgr, proc_id, val))
+            return 0;
+        return r;
+    }
 }
 
 __attribute__((noinline))
@@ -738,7 +893,13 @@ static int mgr_is_disable_val_hook(void *mgr, int proc_id, int val)
     }
     if (is_ext_proc(proc_id))
         return 0;
-    return g_real_is_disable_val(mgr, proc_id, val);
+    {
+        int r = g_real_is_disable_val(mgr, proc_id, val);
+        szprobe_log(mgr, "SDK_SZPROBE_DIS=", 2, proc_id, val, r);
+        if (size43_is_our_value(mgr, proc_id, val))
+            return 0;
+        return r;
+    }
 }
 
 __attribute__((noinline))
@@ -769,8 +930,467 @@ static int mgr_exec_hook(void *mgr, int proc_id)
 }
 
 /* =========================================================================
- * Public Install / Remove / Diagnostics
+ * Native 4:3 & 1:1 Aspect Ratio Unlock (per-instance + getSubNode vtable hook)
  * ========================================================================= */
+
+static void aspect_lock_acquire(void)
+{
+    while (__sync_lock_test_and_set(&g_aspect_lock, 1u) != 0u)
+        ;
+}
+
+static void aspect_lock_release(void)
+{
+    __sync_lock_release(&g_aspect_lock);
+}
+
+static void aspect43_11_upgrade_node(struct cmn_setting_node *node)
+{
+    const struct cmn_setting_props *root_props;
+    const struct cmn_setting_node *c0;
+    const struct cmn_setting_node *c1;
+    struct aspect_patch_slot *slot;
+    unsigned i;
+    int patched = 0;
+
+    if (!g_cc_base || !node || !a7r3_pm_writable(node, sizeof(*node)))
+        return;
+
+    root_props = (const struct cmn_setting_props *)(g_cc_base + CC_ASPECT_ROOT_PROPS_OFF);
+    if (node->properties != root_props)
+        return;
+
+    if (node->count != 2 || !node->children ||
+        !a7r3_pm_readable(node->children, 2u * sizeof(void *)))
+        return;
+
+    c0 = (const struct cmn_setting_node *)node->children[0];
+    c1 = (const struct cmn_setting_node *)node->children[1];
+    if (!c0 || !c1 ||
+        !a7r3_pm_readable(c0, sizeof(*c0)) ||
+        !a7r3_pm_readable(c1, sizeof(*c1)))
+        return;
+
+    if (c0->properties != (const struct cmn_setting_props *)(g_cc_base + CC_ASPECT_3_2_PROPS_OFF) ||
+        c1->properties != (const struct cmn_setting_props *)(g_cc_base + CC_ASPECT_16_9_PROPS_OFF))
+        return;
+
+    aspect_lock_acquire();
+    for (i = 0u; i < g_aspect_slot_cnt; i++) {
+        if (g_aspect_slots[i].node == node)
+            break;
+    }
+    if (node->count == 2 && i == g_aspect_slot_cnt && g_aspect_slot_cnt < ASPECT_PATCH_MAX) {
+        int child_depth = (c0->depth > 0) ? c0->depth : (node->depth + 1);
+        slot = &g_aspect_slots[g_aspect_slot_cnt++];
+        slot->node = node;
+        slot->orig_children = node->children;
+        slot->orig_count = node->count;
+
+        slot->node43.vptr = c0->vptr;
+        slot->node43.children = NULL;
+        slot->node43.count = 0;
+        slot->node43.properties = (const struct cmn_setting_props *)(g_cc_base + CC_ASPECT_4_3_PROPS_OFF);
+        slot->node43.parent = node;
+        slot->node43.depth = child_depth;
+        slot->node43.selected = -1;
+        slot->node43.selectable = 3;
+        slot->node43.physical = 3;
+        slot->node43.state = 1u;
+
+        slot->node11.vptr = c0->vptr;
+        slot->node11.children = NULL;
+        slot->node11.count = 0;
+        slot->node11.properties = (const struct cmn_setting_props *)(g_cc_base + CC_ASPECT_1_1_PROPS_OFF);
+        slot->node11.parent = node;
+        slot->node11.depth = child_depth;
+        slot->node11.selected = -1;
+        slot->node11.selectable = 4;
+        slot->node11.physical = 4;
+        slot->node11.state = 1u;
+
+        slot->children4[0] = (void *)c0;
+        slot->children4[1] = (void *)c1;
+        slot->children4[2] = &slot->node43;
+        slot->children4[3] = &slot->node11;
+
+        a7r3_dsb();
+        node->children = slot->children4;
+        a7r3_dsb();
+        node->count = 4;
+        a7r3_dsb();
+        patched = 1;
+    }
+    aspect_lock_release();
+
+    if (patched)
+        a7r3_log_hex("SDK_ASPECT43_11_PATCH=", (unsigned long)(uintptr_t)node);
+}
+
+static void aspect43_11_walk_tree(struct cmn_setting_node *node, int depth)
+{
+    int i;
+
+    if (!node || depth > 5 || !a7r3_pm_readable(node, sizeof(*node)))
+        return;
+
+    if (node->properties == (const struct cmn_setting_props *)(g_cc_base + CC_ASPECT_ROOT_PROPS_OFF)) {
+        aspect43_11_upgrade_node(node);
+        return;
+    }
+
+    if (node->count > 0 && node->count <= 64 && node->children &&
+        a7r3_pm_readable(node->children, (size_t)node->count * sizeof(void *))) {
+        for (i = 0; i < node->count; i++)
+            aspect43_11_walk_tree((struct cmn_setting_node *)node->children[i], depth + 1);
+    }
+}
+
+__attribute__((noinline))
+static int aspect_getsub_hook(struct cmn_setting_node *self,
+                              void ***out_children, int *out_count)
+{
+    if (self && g_cc_base &&
+        self->count == 2 &&
+        self->properties == (const struct cmn_setting_props *)(g_cc_base + CC_ASPECT_ROOT_PROPS_OFF)) {
+        aspect43_11_upgrade_node(self);
+    }
+    return g_real_aspect_getsub(self, out_children, out_count);
+}
+
+static void aspect43_11_install(void)
+{
+    unsigned long cc_base;
+    volatile unsigned long *vt_slot;
+
+    cc_base = a7r3_mod_base("/CautionConfig.so");
+    if (!cc_base) {
+        a7r3_log_hex("SDK_ASPECT43_11_SKIP=", 1UL);
+        return;
+    }
+
+    g_cc_base = cc_base;
+    aspect43_11_walk_tree(g_root_node, 0);
+    aspect43_11_upgrade_node((struct cmn_setting_node *)(cc_base + CC_ASPECT_ROOT_OFF));
+
+    vt_slot = (volatile unsigned long *)(cc_base + CC_ASPECT_VTABLE_GETSUB_SLOT);
+    if (a7r3_pm_writable((const void *)vt_slot, 4u) &&
+        *vt_slot == (cc_base + CC_GETSUB_REAL)) {
+        g_orig_aspect_getsub = *vt_slot;
+        g_real_aspect_getsub = (aspect_getsub_fn)(uintptr_t)(*vt_slot);
+        a7r3_dsb();
+        *vt_slot = (unsigned long)(uintptr_t)&aspect_getsub_hook;
+        a7r3_dsb();
+        g_aspect_getsub_slot = vt_slot;
+        a7r3_log_hex("SDK_ASPECT43_11_VTHOOK=", 1UL);
+    } else {
+        a7r3_log_hex("SDK_ASPECT43_11_VT_MISMATCH=",
+                     a7r3_pm_readable((const void *)vt_slot, 4u) ? *vt_slot : 0UL);
+    }
+
+    a7r3_log_hex("SDK_ASPECT43_11_UNLOCK=", (unsigned long)g_aspect_slot_cnt);
+}
+
+static void aspect43_11_remove(void)
+{
+    unsigned i;
+
+    if (g_aspect_getsub_slot) {
+        *g_aspect_getsub_slot = g_orig_aspect_getsub;
+        a7r3_dsb();
+        a7r3_nanosleep_ms(10u);
+        g_aspect_getsub_slot = NULL;
+    }
+
+    aspect_lock_acquire();
+    for (i = 0u; i < g_aspect_slot_cnt; i++) {
+        struct cmn_setting_node *node = g_aspect_slots[i].node;
+        if (node && a7r3_pm_writable(node, sizeof(*node))) {
+            if (node->selected > 2)
+                node->selected = 1;
+            node->count = g_aspect_slots[i].orig_count;
+            a7r3_dsb();
+            node->children = g_aspect_slots[i].orig_children;
+            a7r3_dsb();
+        }
+    }
+    g_aspect_slot_cnt = 0u;
+    aspect_lock_release();
+
+    g_cc_base = 0UL;
+    a7r3_log_hex("SDK_ASPECT43_11_RESTORE=", 1UL);
+}
+
+/* =========================================================================
+ * Native Still Image Size 4:3 L/M/S JPEG entries (per-node + getSubNode vtable hook)
+ * ========================================================================= */
+
+struct size_patch_slot {
+    struct cmn_setting_node *node;
+    void **orig_children;
+    int orig_count;
+    void *children15[CC_SIZE_ORIG_COUNT + CC_SIZE_ADD_COUNT];
+    struct cmn_setting_node node_new[CC_SIZE_ADD_COUNT];
+};
+
+static volatile unsigned long *g_size_getsub_slot;
+static unsigned long g_orig_size_getsub;
+static aspect_getsub_fn g_real_size_getsub;
+static volatile unsigned g_size_lock;
+static struct size_patch_slot g_size_slots[SIZE_PATCH_MAX];
+static unsigned g_size_slot_cnt;
+static int g_size_src_bad_logged;
+
+static void size_lock_acquire(void)
+{
+    while (__sync_lock_test_and_set(&g_size_lock, 1u) != 0u)
+        ;
+}
+
+static void size_lock_release(void)
+{
+    __sync_lock_release(&g_size_lock);
+}
+
+static void size43_upgrade_node(struct cmn_setting_node *node)
+{
+    const struct cmn_setting_props *root_props;
+    const struct cmn_setting_node *src[CC_SIZE_ADD_COUNT];
+    const struct cmn_setting_node *c0;
+    unsigned i;
+    int k;
+    int patched = 0;
+
+    if (!g_cc_base || !node || !a7r3_pm_writable(node, sizeof(*node)))
+        return;
+
+    root_props = (const struct cmn_setting_props *)(g_cc_base + CC_SIZE_ROOT_PROPS_OFF);
+    if (node->properties != root_props || node->count != CC_SIZE_ORIG_COUNT ||
+        !node->children ||
+        !a7r3_pm_readable(node->children, (size_t)CC_SIZE_ORIG_COUNT * sizeof(void *)))
+        return;
+
+    c0 = (const struct cmn_setting_node *)node->children[0];
+    if (!c0 || !a7r3_pm_readable(c0, sizeof(*c0)))
+        return;
+
+    src[0] = (const struct cmn_setting_node *)(g_cc_base + CC_SIZE_SRC_L_OFF);
+    src[1] = (const struct cmn_setting_node *)(g_cc_base + CC_SIZE_SRC_M_OFF);
+    src[2] = (const struct cmn_setting_node *)(g_cc_base + CC_SIZE_SRC_S_OFF);
+    for (k = 0; k < CC_SIZE_ADD_COUNT; k++) {
+        if (!a7r3_pm_readable(src[k], sizeof(struct cmn_setting_node)) ||
+            src[k]->vptr == 0u || src[k]->properties == NULL) {
+            if (!g_size_src_bad_logged) {
+                g_size_src_bad_logged = 1;
+                a7r3_log_hex("SDK_SIZE43_SRC_BAD=", (unsigned long)k);
+            }
+            return;
+        }
+    }
+
+    size_lock_acquire();
+    for (i = 0u; i < g_size_slot_cnt; i++) {
+        if (g_size_slots[i].node == node)
+            break;
+    }
+    if (node->count == CC_SIZE_ORIG_COUNT && i == g_size_slot_cnt &&
+        g_size_slot_cnt < SIZE_PATCH_MAX) {
+        struct size_patch_slot *slot = &g_size_slots[g_size_slot_cnt++];
+        int child_depth = (c0->depth > 0) ? c0->depth : (node->depth + 1);
+
+        slot->node = node;
+        slot->orig_children = node->children;
+        slot->orig_count = node->count;
+
+        for (k = 0; k < CC_SIZE_ORIG_COUNT; k++)
+            slot->children15[k] = node->children[k];
+
+        for (k = 0; k < CC_SIZE_ADD_COUNT; k++) {
+            struct cmn_setting_node *nn = &slot->node_new[k];
+            nn->vptr = src[k]->vptr;
+            nn->children = NULL;
+            nn->count = 0;
+            nn->properties = src[k]->properties;
+            nn->parent = node;
+            nn->depth = child_depth;
+            nn->selected = -1;
+            /* The static source nodes are never initialised by CautionConfig (selectable/physical/state
+             * are all 0 in the live camera), so do not copy them. Siblings use 1-based list positions
+             * (selectable == physical == index + 1) and state 1 = normal/enabled. */
+            nn->selectable = CC_SIZE_ORIG_COUNT + k + 1;
+            nn->physical = CC_SIZE_ORIG_COUNT + k + 1;
+            nn->state = 1u;
+            slot->children15[CC_SIZE_ORIG_COUNT + k] = nn;
+        }
+
+        a7r3_dsb();
+        node->children = slot->children15;
+        a7r3_dsb();
+        node->count = CC_SIZE_ORIG_COUNT + CC_SIZE_ADD_COUNT;
+        a7r3_dsb();
+        patched = 1;
+    }
+    size_lock_release();
+
+    if (patched)
+        a7r3_log_hex("SDK_SIZE43_PATCH=", (unsigned long)(uintptr_t)node);
+}
+
+static void size43_walk_tree(struct cmn_setting_node *node, int depth)
+{
+    int i;
+
+    if (!node || depth > 5 || !a7r3_pm_readable(node, sizeof(*node)))
+        return;
+
+    if (node->properties == (const struct cmn_setting_props *)(g_cc_base + CC_SIZE_ROOT_PROPS_OFF)) {
+        size43_upgrade_node(node);
+        return;
+    }
+
+    if (node->count > 0 && node->count <= 64 && node->children &&
+        a7r3_pm_readable(node->children, (size_t)node->count * sizeof(void *))) {
+        for (i = 0; i < node->count; i++)
+            size43_walk_tree((struct cmn_setting_node *)node->children[i], depth + 1);
+    }
+}
+
+__attribute__((noinline))
+static int size_getsub_hook(struct cmn_setting_node *self,
+                            void ***out_children, int *out_count)
+{
+    if (self && g_cc_base &&
+        self->count == CC_SIZE_ORIG_COUNT &&
+        self->properties == (const struct cmn_setting_props *)(g_cc_base + CC_SIZE_ROOT_PROPS_OFF)) {
+        size43_upgrade_node(self);
+    }
+    return g_real_size_getsub(self, out_children, out_count);
+}
+
+/* The proc-0 (JPEG size) handler runs its own isDisable(val) (vtable[19]) inside setValue and rejects
+ * (returns 0) any value the current aspect does not "own". Let the three 4:3 values through while 4:3 is active. */
+#define VU2_SIZE_HANDLER_ISDIS_VAL_SLOT 0x00890c8cUL
+#define VU2_SIZE_HANDLER_ISDIS_VAL_REAL 0x0044bcb9UL /* Thumb */
+typedef int (*size_handler_isdis_val_fn)(void *self, int val);
+static volatile unsigned long *g_size_h_slot;
+static unsigned long g_size_h_orig;
+static size_handler_isdis_val_fn g_real_size_h_isdis_val;
+static void *g_size_mgr_obj;
+
+__attribute__((noinline))
+static int size_handler_isdis_val_hook(void *self, int val)
+{
+    int r = g_real_size_h_isdis_val(self, val);
+    if (r && g_size_mgr_obj && (val == 0x5b || val == 0x5d || val == 0x5e) &&
+        size43_aspect_value(g_size_mgr_obj) == 2) {
+        static unsigned n_allow;
+        static int diag_done;
+        if (n_allow < 3u) {
+            n_allow++;
+            a7r3_log_hex("SDK_SZH_ALLOW=", (unsigned long)(unsigned)val);
+        }
+        if (!diag_done && g_vu2_base) {
+            /* read-only getters of the proc-0 handler: stored aspect (key 0x156), mode, model code, and the
+             * value the handler computes for size class 0/1/2 (0x69 = invalid) */
+            int (*f_asp)(void *) = (int (*)(void *))(uintptr_t)(g_vu2_base + 0x0044b274UL + 1UL);
+            int (*f_mode)(void *) = (int (*)(void *))(uintptr_t)(g_vu2_base + 0x0044b2f8UL + 1UL);
+            int (*f_model)(void) = (int (*)(void))(uintptr_t)(g_vu2_base + 0x0028bb94UL + 1UL);
+            int (*f_cur)(void *, int) = (int (*)(void *, int))(uintptr_t)(g_vu2_base + 0x0044b8f4UL + 1UL);
+            diag_done = 1;
+            a7r3_log_hex("SDK_SZH_ASP=", (unsigned long)(unsigned)f_asp(self));
+            a7r3_log_hex("SDK_SZH_MODE=", (unsigned long)(unsigned)f_mode(self));
+            a7r3_log_hex("SDK_SZH_MODEL=", (unsigned long)(unsigned)f_model());
+            a7r3_log_hex("SDK_SZH_CUR=", ((unsigned long)(unsigned)f_cur(self, 0) << 16) |
+                                         ((unsigned long)(unsigned)f_cur(self, 1) << 8) |
+                                         (unsigned long)(unsigned)f_cur(self, 2));
+        }
+        return 0;
+    }
+    return r;
+}
+
+static void size43_install(void)
+{
+    volatile unsigned long *vt_slot;
+
+    if (!g_cc_base) {
+        a7r3_log_hex("SDK_SIZE43_SKIP=", 1UL);
+        return;
+    }
+
+    g_size_src_bad_logged = 0;
+    size43_walk_tree(g_root_node, 0);
+    size43_upgrade_node((struct cmn_setting_node *)(g_cc_base + CC_SIZE_ROOT_OFF));
+
+    vt_slot = (volatile unsigned long *)(g_cc_base + CC_SIZE_VTABLE_GETSUB_SLOT);
+    if (a7r3_pm_writable((const void *)vt_slot, 4u) &&
+        *vt_slot == (g_cc_base + CC_GETSUB_REAL)) {
+        g_orig_size_getsub = *vt_slot;
+        g_real_size_getsub = (aspect_getsub_fn)(uintptr_t)(*vt_slot);
+        a7r3_dsb();
+        *vt_slot = (unsigned long)(uintptr_t)&size_getsub_hook;
+        a7r3_dsb();
+        g_size_getsub_slot = vt_slot;
+        a7r3_log_hex("SDK_SIZE43_VTHOOK=", 1UL);
+    } else {
+        a7r3_log_hex("SDK_SIZE43_VT_MISMATCH=",
+                     a7r3_pm_readable((const void *)vt_slot, 4u) ? *vt_slot : 0UL);
+    }
+
+    {
+        volatile unsigned long *hs = (volatile unsigned long *)(g_vu2_base + VU2_SIZE_HANDLER_ISDIS_VAL_SLOT);
+        if (g_size_mgr_obj && a7r3_pm_writable((const void *)hs, 4u) &&
+            *hs == (g_vu2_base + VU2_SIZE_HANDLER_ISDIS_VAL_REAL)) {
+            g_size_h_orig = *hs;
+            g_real_size_h_isdis_val = (size_handler_isdis_val_fn)(uintptr_t)(*hs);
+            a7r3_dsb();
+            *hs = (unsigned long)(uintptr_t)&size_handler_isdis_val_hook;
+            a7r3_dsb();
+            g_size_h_slot = hs;
+            a7r3_log_hex("SDK_SIZE43_HHOOK=", 1UL);
+        } else {
+            a7r3_log_hex("SDK_SIZE43_HMISMATCH=", a7r3_pm_readable((const void *)hs, 4u) ? *hs : 0UL);
+        }
+    }
+
+    a7r3_log_hex("SDK_SIZE43_UNLOCK=", (unsigned long)g_size_slot_cnt);
+}
+
+static void size43_remove(void)
+{
+    unsigned i;
+
+    if (g_size_h_slot) {
+        *g_size_h_slot = g_size_h_orig;
+        a7r3_dsb();
+        a7r3_nanosleep_ms(10u);
+        g_size_h_slot = NULL;
+    }
+
+    if (g_size_getsub_slot) {
+        *g_size_getsub_slot = g_orig_size_getsub;
+        a7r3_dsb();
+        a7r3_nanosleep_ms(10u);
+        g_size_getsub_slot = NULL;
+    }
+
+    size_lock_acquire();
+    for (i = 0u; i < g_size_slot_cnt; i++) {
+        struct cmn_setting_node *node = g_size_slots[i].node;
+        if (node && a7r3_pm_writable(node, sizeof(*node))) {
+            if (node->selected >= g_size_slots[i].orig_count)
+                node->selected = 0;
+            node->count = g_size_slots[i].orig_count;
+            a7r3_dsb();
+            node->children = g_size_slots[i].orig_children;
+            a7r3_dsb();
+        }
+    }
+    g_size_slot_cnt = 0u;
+    size_lock_release();
+
+    a7r3_log_hex("SDK_SIZE43_RESTORE=", 1UL);
+}
 
 int a7r3_native_tab7_install(void)
 {
@@ -938,12 +1558,18 @@ int a7r3_native_tab7_install(void)
     a7r3_dsb();
 
     g_tab7_installed = 1;
+    aspect43_11_install();
+    g_size_mgr_obj = (void *)mgr_inst;
+    size43_install();
     a7r3_log_hex("SDK_TAB7_INSTALLED=", 1UL);
     return 0;
 }
 
 void a7r3_native_tab7_remove(void)
 {
+    size43_remove();
+    aspect43_11_remove();
+
     if (g_root_node && g_orig_root_children) {
         if (g_root_node->selected >= 6)
             g_root_node->selected = 0;
