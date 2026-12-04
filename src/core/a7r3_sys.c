@@ -15,6 +15,7 @@ static volatile unsigned g_maps_lock;
 static unsigned g_last_reload_ms;
 static char g_maps_buf[131072];
 static char g_log_path[128] = "/tmp_bt/addon.log";
+static volatile int g_plog_on;
 
 long a7r3_sys2(long nr, long a1, long a2)
 {
@@ -370,6 +371,45 @@ int a7r3_pm_writable(const void *p, unsigned len)
     return pm_check_range(p, len, 1);
 }
 
+/* Persistent mirror: /log is vfat on NAND, so lines written here survive a crash/reboot of the camera
+ * (the main log in /tmp_bt is tmpfs and vanishes). Every line is fsync'd so it is on flash before a crash. */
+#define A7R3_PLOG_PATH "/log/addon_persist.log"
+#define A7R3_PLOG_MAX  262144
+#define A7R3_SYS_FSYNC_NR 118
+#define A7R3_SYS_LSEEK_NR 19
+
+static void plog_write(const char *s, size_t len)
+{
+    char head[16];
+    unsigned ms = a7r3_now_ms();
+    int n = 0, i;
+    char tmp[12];
+    int tn = 0;
+    int fd;
+
+    head[n++] = '[';
+    if (ms == 0u) {
+        tmp[tn++] = '0';
+    } else {
+        while (ms && tn < 11) {
+            tmp[tn++] = (char)('0' + (ms % 10u));
+            ms /= 10u;
+        }
+    }
+    for (i = tn - 1; i >= 0; i--)
+        head[n++] = tmp[i];
+    head[n++] = ']';
+    head[n++] = ' ';
+
+    fd = a7r3_open(A7R3_PLOG_PATH, A7R3_O_WRONLY | A7R3_O_CREAT | A7R3_O_APPEND, 0644);
+    if (fd < 0)
+        return;
+    a7r3_write(fd, head, (size_t)n);
+    a7r3_write(fd, s, len);
+    a7r3_sys2(A7R3_SYS_FSYNC_NR, fd, 0);
+    a7r3_close(fd);
+}
+
 void a7r3_log_init(const char *path)
 {
     unsigned i = 0;
@@ -384,6 +424,20 @@ void a7r3_log_init(const char *path)
     fd = a7r3_open(g_log_path, A7R3_O_WRONLY | A7R3_O_CREAT | A7R3_O_TRUNC, 0644);
     if (fd >= 0)
         a7r3_close(fd);
+
+    /* keep the persistent log across sessions (a crash happens between two injections); cap its size */
+    fd = a7r3_open(A7R3_PLOG_PATH, A7R3_O_WRONLY | A7R3_O_CREAT | A7R3_O_APPEND, 0644);
+    if (fd >= 0) {
+        long sz = a7r3_sys3(A7R3_SYS_LSEEK_NR, fd, 0, 2 /* SEEK_END */);
+        a7r3_close(fd);
+        if (sz > A7R3_PLOG_MAX) {
+            fd = a7r3_open(A7R3_PLOG_PATH, A7R3_O_WRONLY | A7R3_O_CREAT | A7R3_O_TRUNC, 0644);
+            if (fd >= 0)
+                a7r3_close(fd);
+        }
+    }
+    g_plog_on = 1;
+    plog_write("==== SESSION START ====\n", 24);
 }
 
 void a7r3_log_str(const char *s)
@@ -399,6 +453,8 @@ void a7r3_log_str(const char *s)
         a7r3_write(fd, s, len);
         a7r3_close(fd);
     }
+    if (g_plog_on && len > 0)
+        plog_write(s, len);
 }
 
 void a7r3_log_hex(const char *prefix, unsigned long v)
