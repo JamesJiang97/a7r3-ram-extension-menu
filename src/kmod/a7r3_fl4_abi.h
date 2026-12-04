@@ -1,4 +1,4 @@
-/* Shared dynamic LUT ABI (0x7E57..0x7E5E) between a7r3_fl4.ko and a7r3_lut.c. */
+/* Shared dynamic LUT ABI (0x7E57..0x7E61) between a7r3_fl4.ko and a7r3_lut.c. */
 #ifndef A7R3_FL4_ABI_H
 #define A7R3_FL4_ABI_H
 
@@ -7,6 +7,7 @@
 
 #define A7R3_LUT_MAX_DYN_LOOKS  24
 #define A7R3_LUT_VISIBLE_LOOKS  18u
+#define A7R3_LUT_MAX_LOOKS_V2   64u
 #define A7R3_LUT_ID_BYTES       32u
 #define A7R3_LUT_NAME_BYTES     64u
 
@@ -20,6 +21,9 @@
 #define A7R3_LUT_FD_CATALOG     0x7E5Eu
 #define A7R3_LUT_FD_BULB14      0x7E5Fu
 #define A7R3_LUT_FD_ASPECT43    0x7E60u
+#define A7R3_LUT_FD_BANK        0x7E61u
+
+#define A7R3_LUT_FLAG_MATRIX_MUL (1u << 1)
 
 #define A7R3_BULB14_CMD_OFF     0u
 #define A7R3_BULB14_CMD_ON      1u
@@ -57,9 +61,22 @@ typedef struct {
 } A7r3LookAdjust;
 
 typedef struct {
+    uint32_t sel;           /* 0 = OFF, 1..64 = active look */
+    uint32_t mask;          /* bit0=mat, bit1=coef, bit2=gamma, bit3=grid */
+    uint32_t flags;         /* bit1 = A7R3_LUT_FLAG_MATRIX_MUL */
+    uint32_t grid_enabled;  /* 0 = zero identity grid, 1 = use grid1620 */
+    int16_t  matrix[9];
+    int16_t  coef[8];
+    uint16_t pad0;
+    uint32_t gamma96[96];
+    uint32_t grid1620[405];
+} A7r3BankPacket;
+
+typedef struct {
     uint32_t generation;
     uint32_t sel;
     uint32_t mask;
+    uint32_t flags;
     uint32_t strength10;
     uint32_t restore_grid;
     int32_t  tone_low;
@@ -86,7 +103,7 @@ static inline int a7r3_lut_adjust_valid(A7r3LookAdjust a)
            a.saturation >= -9 && a.saturation <= 9 &&
            a.highlights >= -9 && a.highlights <= 9 &&
            a.shadows >= -9 && a.shadows <= 9 &&
-           a.fade <= 9 && a.strength10 >= 1 && a.strength10 <= 10;
+           a.fade <= 9 && a.strength10 >= 1 && a.strength10 <= 20;
 }
 
 /* Packed scalar in the write buf argument; kernel never dereferences it for FD_APPLY. */
@@ -128,6 +145,7 @@ static inline uint32_t a7r3_lut_tone_ordinate(int x, int low, int high, uint32_t
 }
 
 _Static_assert(sizeof(A7r3LookSlotPacket) == 2048, "slot packet size");
+_Static_assert(sizeof(A7r3BankPacket) == 2056, "bank packet size");
 _Static_assert(offsetof(A7r3LookSlotPacket, coef) == 26, "slot coef offset");
 _Static_assert(offsetof(A7r3LookSlotPacket, gamma96) == 44, "slot gamma offset");
 _Static_assert(offsetof(A7r3LookSlotPacket, grid1620) == 428, "slot grid offset");

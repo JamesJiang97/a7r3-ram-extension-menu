@@ -8,6 +8,7 @@
 #include "a7r3_gesture.h"
 #include "a7r3_frame_mask.h"
 #include "a7r3_lut.h"
+#include "a7r3_kmod.h"
 #include "a7r3_bulb14.h"
 #include "a7r3_aspect43.h"
 #include "a7r3_wifi5g.h"
@@ -45,20 +46,28 @@ static void *native_tab7_worker(void *arg)
     a7r3_input_install();
     a7r3_input_set_swallow(0, 0);
 
-    a7r3_dual_hud_install();
     a7r3_pb_focus_install();
+    /* SFX first: it resolves the fsys/SD read symbols the histogram payload falls back to. */
     a7r3_shutter_sfx_install();
+    a7r3_dual_hud_install();
     a7r3_shutter_sfx_refresh_state();
     a7r3_menu_touch_install();
     a7r3_gesture_install();
     a7r3_frame_mask_install();
+    /* Card-side a7r3_fl4.ko must be loaded before the LUT module checks its device. */
+    a7r3_kmod_ensure_fl4();
     a7r3_lut_install();
     a7r3_bulb14_install();
     a7r3_aspect43_install();
     a7r3_wifi5g_install();
 
-    if (a7r3_native_tab7_install() != 0)
+    if (a7r3_native_tab7_install() != 0) {
         a7r3_log_str("SDK_TAB7_INSTALL_ERR\n");
+    } else {
+        /* Success feedback for EXEC / RAM load: the add-on is installed and menu hooks are live. */
+        a7r3_fb_toast_show("EXT LOADED", 2500u);
+        a7r3_log_str("SDK_TOAST_SHOWN\n");
+    }
 
     for (;;) {
         unsigned now;

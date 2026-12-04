@@ -76,4 +76,9 @@ void a7r3_fb_pb_box_suppress(void);
 int  a7r3_fb_pb_box_is_suppressed(void);
 int  a7r3_fb_pb_box_is_active(void);
 
+/* Transient status box in the middle of the screen (plugin feedback, ASCII text only: 5x7 font).
+ * Safe to call from any thread. The box is painted after each GPU present for `ms` milliseconds;
+ * the native pixels under it are restored when it expires. Needs the present ioctl hook installed. */
+void a7r3_fb_toast_show(const char *text, unsigned ms);
+
 #endif /* A7R3_FB_HEADER_H */

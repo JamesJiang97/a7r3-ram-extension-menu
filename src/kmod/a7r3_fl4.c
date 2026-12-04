@@ -19,20 +19,8 @@
 #define FD_ADJ        A7R3_LUT_FD_ADJ
 #define FD_TONE       A7R3_LUT_FD_TONE
 
-#define MAX_HOT_GRID_BANKS 8u
-typedef uint32_t GridRow[10][405];
-
-static A7r3LookSlotPacket catalog[A7R3_LUT_MAX_DYN_LOOKS];
-static uint32_t catalog_count, catalog_digest, staging_count, staging_slots;
-static A7r3LookAdjust adjust = { 0, 0, 0, 0, 0, 10 };
-
-static GridRow boot_grids[A7R3_LUT_MAX_DYN_LOOKS] __attribute__((aligned(16)));
-static GridRow *scaled_grids = boot_grids;
-static GridRow *staged_grids;
-static uint32_t hot_grid_banks, hot_staging, hot_selection, hot_prepared;
-static A7r3LookAdjust hot_adjust;
-static A7r3LookSlotPacket staged_catalog[A7R3_LUT_VISIBLE_LOOKS];
-static uint16_t grid_ready[A7R3_LUT_MAX_DYN_LOOKS];
+static uint32_t bank_grids[2][405] __attribute__((aligned(16)));
+static A7r3BankPacket bank_rx __attribute__((aligned(16)));
 
 static volatile A7r3LiveSnapshot snapshots[2];
 static volatile uint32_t generation;
@@ -47,9 +35,9 @@ volatile uint32_t a7r3_gamma_applied[2];
 volatile uint32_t a7r3_gamma_bypassed[2];
 volatile uint32_t a7r3_obs_preview_native[96];
 volatile uint32_t a7r3_obs_preview_nat_ok;
+extern volatile uint32_t a7r3_mat_mul_hits;
+extern volatile uint32_t a7r3_mat_restore_hits;
 
-static void *(*fn_vmalloc)(unsigned long);
-static void (*fn_vfree)(const void *);
 static unsigned long (*fn_copy_from_user)(void *, const void *, unsigned long);
 static int (*fn_capable)(int);
 
@@ -264,39 +252,6 @@ void *memcpy(void *dst, const void *src, size_t n)
     return dst;
 }
 
-static inline int scale_s7(int v, int s_q10)
-{
-    int mag = (v < 0) ? -v : v;
-    int sc = (mag * s_q10 + 512) >> 10;
-    int res = (v < 0) ? -sc : sc;
-    if (res < -64)
-        return -64;
-    if (res > 63)
-        return 63;
-    return res;
-}
-
-static void scale_grid(uint32_t *dest, const uint32_t *src, int s_q10)
-{
-    int i;
-    for (i = 0; i < 405; i++) {
-        uint32_t w = src[i];
-        int a = (int)((w >> 16) & 0x7Fu);
-        int b = (int)((w >> 8) & 0x7Fu);
-        int c = (int)(w & 0x7Fu);
-        int as, bs, cs;
-        if (a >= 64) a -= 128;
-        if (b >= 64) b -= 128;
-        if (c >= 64) c -= 128;
-        as = scale_s7(a, s_q10);
-        bs = scale_s7(b, s_q10);
-        cs = scale_s7(c, s_q10);
-        dest[i] = (((uint32_t)(as & 0x7Fu)) << 16) |
-                  (((uint32_t)(bs & 0x7Fu)) << 8) |
-                  ((uint32_t)(cs & 0x7Fu));
-    }
-}
-
 static inline void data_barrier(void)
 {
     __asm__ volatile(".inst 0xf57ff05b" ::: "memory"); /* dmb ish */
@@ -342,291 +297,140 @@ void a7r3_read_snapshot(A7r3LiveSnapshot *snapshot)
     } while (observed != generation);
 }
 
-static void build_color(volatile A7r3LiveSnapshot *out, const A7r3LookSlotPacket *look,
-                        int blend, int saturation)
-{
-    static const int16_t eye[9] = { 1024, 0, 0, 0, 1024, 0, 0, 0, 1024 };
-    static const int weights[3] = { 306, 601, 117 };
-    int matrix[9];
-    int gain;
-    unsigned int i, row, col, k;
-
-    for (i = 0; i < 9u; i++)
-        matrix[i] = eye[i] + (((look->matrix[i] - eye[i]) * blend + 512) >> 10);
-    gain = 1024 + saturation * 64;
-    for (row = 0; row < 3u; row++) {
-        for (col = 0; col < 3u; col++) {
-            int acc = 0;
-            for (k = 0; k < 3u; k++) {
-                int mix = ((1024 - gain) * weights[k]) >> 10;
-                if (row == k)
-                    mix += gain;
-                acc += mix * matrix[k * 3u + col];
-            }
-            out->matrix[row * 3u + col] = (int16_t)((acc + 512) >> 10);
-        }
-    }
-
-    for (i = 0; i < 8u; i++) {
-        int neutral = (i < 4u) ? 0 : 128;
-        int value = neutral + (((look->coef[i] - neutral) * blend + 512) >> 10);
-        if (i >= 4u)
-            value = (value * (1024 + saturation * 48) + 512) >> 10;
-        out->coef[i] = (int16_t)(value > 255 ? 255 : value);
-    }
-}
-
-static void publish(uint32_t sel, uint32_t mask)
+static void publish_off(uint32_t mask)
 {
     uint32_t next = generation + 1u;
     volatile A7r3LiveSnapshot *out = &snapshots[next & 1u];
-    const A7r3LookSlotPacket *look = sel ? &catalog[sel - 1u] : 0;
-    unsigned int strength = adjust.strength10;
-    int blend = (int)((strength * 52429u + 256u) >> 9);
-    int low = adjust.contrast - adjust.shadows;
-    int high = adjust.contrast + adjust.highlights;
-    unsigned int floor = (unsigned int)adjust.fade * 18u;
-    uint32_t prev = 0u;
     unsigned int i;
 
     out->generation = next;
-    out->sel = sel;
-    out->mask = mask;
-    out->tone_low = low;
-    out->tone_high = high;
-    out->fade_floor = floor;
-    out->strength10 = strength;
+    out->sel = 0u;
+    out->mask = mask & 15u;
+    out->flags = 0u;
+    out->tone_low = 0;
+    out->tone_high = 0;
+    out->fade_floor = 0u;
+    out->strength10 = 10u;
     out->restore_grid = snapshots[generation & 1u].restore_grid;
-    if (sel && (mask & 8u))
-        out->restore_grid = next ? next : 1u;
+    for (i = 0u; i < 9u; i++)
+        out->matrix[i] = ((i & 3u) == 0u) ? 1024 : 0;
+    for (i = 0u; i < 8u; i++)
+        out->coef[i] = (i < 4u) ? 0 : 128;
+    for (i = 0u; i < 96u; i++)
+        out->gamma[i] = A7R3_STOCK_GAMMA[i];
     out->grid = A7R3_ZERO_GRID_1620;
-
-    if (look) {
-        build_color(out, look, blend, adjust.saturation);
-        if (look->grid_enabled) {
-            uint32_t *grid = scaled_grids[sel - 1u][strength - 1u];
-            uint16_t bit = (uint16_t)(1u << (strength - 1u));
-            if (!(grid_ready[sel - 1u] & bit)) {
-                scale_grid(grid, look->grid1620, blend);
-                grid_ready[sel - 1u] |= bit;
-            }
-            out->grid = grid;
-        }
-    }
-
-    for (i = 0; i < 96u; i++) {
-        int base = (int)A7R3_STOCK_GAMMA[i];
-        int target = look ? (int)look->gamma96[i] : base;
-        int x = base + (((target - base) * blend + 512) >> 10);
-        uint32_t y = a7r3_lut_tone_ordinate(x, low, high, floor);
-        if (y < prev)
-            y = prev;
-        out->gamma[i] = y;
-        prev = y;
-    }
     data_barrier();
     generation = next;
 }
 
-static long stage_look(const void *buf, unsigned long count)
+static void publish_bank(const A7r3BankPacket *pkt)
 {
-    static A7r3LookSlotPacket packet;
-    uint32_t slot;
+    uint32_t next = generation + 1u;
+    uint32_t slot = next & 1u;
+    volatile A7r3LiveSnapshot *out = &snapshots[slot];
     unsigned int i;
 
-    if (!staging_count || hot_prepared || !buf || count != sizeof(packet))
-        return -22;
-    if ((uintptr_t)buf > UINTPTR_MAX - sizeof(packet) ||
-        fn_copy_from_user(&packet, buf, sizeof(packet)))
-        return -14;
+    out->generation = next;
+    out->sel = pkt->sel;
+    out->mask = pkt->mask & 15u;
+    out->flags = pkt->flags;
+    out->tone_low = 0;
+    out->tone_high = 0;
+    out->fade_floor = 0u;
+    out->strength10 = 10u;
+    out->restore_grid = snapshots[generation & 1u].restore_grid;
+    if (pkt->sel && (out->mask & 8u))
+        out->restore_grid = next ? next : 1u;
 
-    slot = packet.slot_idx;
-    if (slot >= staging_count || packet.grid_enabled > 1u || packet.pad0)
-        return -22;
-    for (i = 0; i < 9u; i++)
-        if (packet.matrix[i] < -4096 || packet.matrix[i] > 4096)
-            return -22;
-    for (i = 0; i < 8u; i++)
-        if (packet.coef[i] < (i < 4u ? -256 : 0) || packet.coef[i] > 255)
-            return -22;
-    for (i = 0; i < 96u; i++)
-        if (packet.gamma96[i] > 1023u || (i && packet.gamma96[i] < packet.gamma96[i - 1u]))
-            return -22;
-    for (i = 0; i < 405u; i++)
-        packet.grid1620[i] &= 0x007F7F7Fu;
+    for (i = 0u; i < 9u; i++)
+        out->matrix[i] = pkt->matrix[i];
+    for (i = 0u; i < 8u; i++)
+        out->coef[i] = pkt->coef[i];
+    for (i = 0u; i < 96u; i++)
+        out->gamma[i] = pkt->gamma96[i];
 
-    if (hot_staging)
-        k_copy(&staged_catalog[slot], &packet, sizeof(packet));
-    else
-        k_copy(&catalog[slot], &packet, sizeof(packet));
-    staging_slots |= (1u << slot);
-    return 0;
+    if (pkt->grid_enabled) {
+        for (i = 0u; i < 405u; i++)
+            bank_grids[slot][i] = pkt->grid1620[i] & 0x007F7F7Fu;
+        out->grid = bank_grids[slot];
+    } else {
+        out->grid = A7R3_ZERO_GRID_1620;
+    }
+
+    data_barrier();
+    generation = next;
 }
 
-static void clear_staging(void)
-{
-    if (staged_grids)
-        fn_vfree(staged_grids);
-    staged_grids = 0;
-    staging_count = 0;
-    staging_slots = 0;
-    hot_staging = 0;
-    hot_prepared = 0;
-}
-
-static long hot_catalog_control(unsigned long command, uint32_t arg)
+static long write_bank_packet(const void *buf, unsigned long count)
 {
     unsigned int i;
 
-    if (command > A7R3_LUT_CATALOG_HOT_BEGIN &&
-        command <= A7R3_LUT_CATALOG_HOT_BEGIN + A7R3_LUT_VISIBLE_LOOKS) {
-        if (staging_count)
-            return -16;
-        if (!catalog_count || catalog_digest != arg)
-            return -22;
+    if (!buf && count == 0UL)
+        return 0; /* ABI v2 probe */
+    if (!fn_capable(21)) /* CAP_SYS_ADMIN */
+        return -1;
+    if (!buf && count == 1UL) {
         if (generation == UINT32_MAX)
             return -75;
-        staging_count = (uint32_t)(command - A7R3_LUT_CATALOG_HOT_BEGIN);
-        hot_staging = 1u;
+        publish_off(snapshots[generation & 1u].mask);
         return 0;
     }
-    if (!hot_staging)
+    if (!buf || count != sizeof(bank_rx))
         return -22;
-    if (command == A7R3_LUT_CATALOG_HOT_ABORT) {
-        clear_staging();
-        return 0;
-    }
-    if (command >= A7R3_LUT_CATALOG_HOT_SEL &&
-        command <= A7R3_LUT_CATALOG_HOT_SEL + staging_count) {
-        if (hot_prepared || staging_slots != (1u << staging_count) - 1u ||
-            (arg >> 28) || !a7r3_lut_adjust_valid(a7r3_lut_unpack_adjust(arg)))
-            return -22;
-        for (i = 0; i < staging_count; i++) {
-            if (!staged_catalog[i].grid_enabled)
-                continue;
-            if (hot_grid_banks >= MAX_HOT_GRID_BANKS || !fn_vmalloc || !fn_vfree)
-                return -28;
-            staged_grids = fn_vmalloc(staging_count * sizeof(GridRow));
-            if (!staged_grids)
-                return -12;
-            break;
-        }
-        hot_selection = (uint32_t)(command - A7R3_LUT_CATALOG_HOT_SEL);
-        hot_adjust = a7r3_lut_unpack_adjust(arg);
-        hot_prepared = 1u;
-        return 0;
-    }
-    if (command != A7R3_LUT_CATALOG_HOT_COMMIT || !hot_prepared)
-        return -22;
-    for (i = 0; i < staging_count; i++) {
-        k_copy(&catalog[i], &staged_catalog[i], sizeof(catalog[i]));
-        grid_ready[i] = 0u;
-    }
-    if (staged_grids) {
-        scaled_grids = staged_grids;
-        hot_grid_banks++;
-    } else {
-        scaled_grids = boot_grids;
-    }
-    staged_grids = 0;
-    catalog_count = staging_count;
-    catalog_digest = arg;
-    adjust = hot_adjust;
-    publish(hot_selection, snapshots[generation & 1u].mask);
-    clear_staging();
-    return 0;
-}
+    if (generation == UINT32_MAX)
+        return -75;
+    if ((uintptr_t)buf > UINTPTR_MAX - sizeof(bank_rx) ||
+        fn_copy_from_user(&bank_rx, buf, sizeof(bank_rx)))
+        return -14;
 
-static long catalog_control(unsigned long command, uint32_t digest)
-{
-    if (command > A7R3_LUT_CATALOG_HOT_BEGIN)
-        return hot_catalog_control(command, digest);
-    if (command == A7R3_LUT_CATALOG_MATCH)
-        return (catalog_count && catalog_digest == digest) ? 0 : -22;
-    if (catalog_count)
-        return -16;
-    if (command == A7R3_LUT_CATALOG_ABORT) {
-        staging_count = 0;
-        staging_slots = 0;
-        return 0;
-    }
-    if (command == A7R3_LUT_CATALOG_COMMIT) {
-        if (!staging_count || staging_slots != (1u << staging_count) - 1u)
-            return -22;
-        catalog_count = staging_count;
-        catalog_digest = digest;
-        staging_count = 0;
-        staging_slots = 0;
-        return 0;
-    }
-    if (!command || command > A7R3_LUT_MAX_DYN_LOOKS)
+    if (bank_rx.sel > A7R3_LUT_MAX_LOOKS_V2 || bank_rx.mask > 15u ||
+        bank_rx.grid_enabled > 1u || bank_rx.pad0 != 0u)
         return -22;
-    if (staging_count)
-        return -16;
-    staging_count = (uint32_t)command;
-    staging_slots = 0;
+    for (i = 0u; i < 9u; i++)
+        if (bank_rx.matrix[i] < -4096 || bank_rx.matrix[i] > 4096)
+            return -22;
+    for (i = 0u; i < 8u; i++)
+        if (bank_rx.coef[i] < (i < 4u ? -256 : 0) || bank_rx.coef[i] > 255)
+            return -22;
+    for (i = 0u; i < 96u; i++)
+        if (bank_rx.gamma96[i] > 1023u || (i && bank_rx.gamma96[i] < bank_rx.gamma96[i - 1u]))
+            return -22;
+
+    if (!bank_rx.sel)
+        publish_off(bank_rx.mask);
+    else
+        publish_bank(&bank_rx);
     return 0;
 }
 
 static long control(unsigned int fd, const void *buf, unsigned long count)
 {
-    uint32_t sel = snapshots[generation & 1u].sel;
-    uint32_t mask = snapshots[generation & 1u].mask;
-    uint32_t packed = (uint32_t)(uintptr_t)buf;
-    A7r3LookAdjust next = adjust;
-
     if (fd == A7R3_LUT_FD_BULB14)
         return bulb14_control(count);
     if (fd == A7R3_LUT_FD_ASPECT43)
         return aspect43_control(count);
-    if (fd == A7R3_LUT_FD_LOAD || fd == A7R3_LUT_FD_CATALOG) {
-        if (!fn_capable(21)) /* CAP_SYS_ADMIN */
-            return -1;
-        return (fd == A7R3_LUT_FD_LOAD) ? stage_look(buf, count)
-                                        : catalog_control(count, packed);
-    }
-    if (hot_staging && fd != FD_STAT)
-        return -16;
+    if (fd == A7R3_LUT_FD_BANK)
+        return write_bank_packet(buf, count);
 
     switch (fd) {
-    case A7R3_LUT_FD_APPLY:
-        if ((packed >> 28) || count > catalog_count)
-            return -22;
-        next = a7r3_lut_unpack_adjust(packed);
-        sel = (uint32_t)count;
-        break;
     case FD_SEL:
-        if (count > catalog_count)
+        if (!fn_capable(21))
+            return -1;
+        if (count != 0UL || generation == UINT32_MAX)
             return -22;
-        sel = (uint32_t)count;
-        break;
-    case FD_ADJ:
-        if ((count >> 16) ||
-            (count & 255u) < 7u || (count & 255u) > 25u ||
-            ((count >> 8) & 255u) < 7u || ((count >> 8) & 255u) > 25u)
-            return -22;
-        next.contrast = (int8_t)((int)(count & 255u) - 16);
-        next.saturation = (int8_t)((int)((count >> 8) & 255u) - 16);
-        break;
-    case FD_TONE:
-        if ((count & 255u) < 7u || (count & 255u) > 25u ||
-            ((count >> 8) & 255u) < 7u || ((count >> 8) & 255u) > 25u)
-            return -22;
-        next.highlights = (int8_t)((int)(count & 255u) - 16);
-        next.shadows = (int8_t)((int)((count >> 8) & 255u) - 16);
-        next.fade = (uint8_t)((count >> 16) & 255u);
-        next.strength10 = (uint8_t)((count >> 24) & 255u);
-        break;
+        publish_off(snapshots[generation & 1u].mask);
+        return 0;
     case FD_MASK:
         if (count > 15u)
             return -22;
-        mask = (uint32_t)count;
-        break;
+        snapshots[generation & 1u].mask = (uint32_t)count;
+        return 0;
     case FD_STAT: {
+        uint32_t cur = generation & 1u;
         uint32_t fmt_asp = *(const volatile uint32_t *)(uintptr_t)A7R3_STILL_FMT_ASPECT_VA;
         uint32_t fmt_dim = *(const volatile uint32_t *)(uintptr_t)A7R3_STILL_FMT_DIM_VA;
-        printk("a7r3_fl4: gen=%u sel=%u mask=%x str=%u cat=%u hooks=%u,%u,%u,%u pp=%u gappl=%u,%u gbyp=%u,%u bulb14=%d a43=%d a43_bk=%u fmt_asp=%u fmt_dim=%ux%u\n",
-               generation, sel, mask, (unsigned int)adjust.strength10, catalog_count,
+        printk("a7r3_fl4: abi=2 gen=%u sel=%u mask=%x fl=%x hooks=%u,%u,%u,%u pp=%u gappl=%u,%u gbyp=%u,%u mm=%u,%u bulb14=%d a43=%d a43_bk=%u fmt_asp=%u fmt_dim=%ux%u\n",
+               generation, snapshots[cur].sel, snapshots[cur].mask, snapshots[cur].flags,
                a7r3_last_sampled[A7R3_HOOK_COORD],
                a7r3_last_sampled[A7R3_HOOK_PHOTO_GAMMA],
                a7r3_last_sampled[A7R3_HOOK_PREVIEW_GAMMA],
@@ -634,6 +438,7 @@ static long control(unsigned int fd, const void *buf, unsigned long count)
                a7r3_pp_active,
                a7r3_gamma_applied[0], a7r3_gamma_applied[1],
                a7r3_gamma_bypassed[0], a7r3_gamma_bypassed[1],
+               a7r3_mat_mul_hits, a7r3_mat_restore_hits,
                bulb14_state, aspect43_state, a7r3_aspect43_bk_hits,
                fmt_asp, fmt_dim & 0xffffu, (fmt_dim >> 16) & 0xffffu);
         if (a7r3_obs_preview_ok) {
@@ -661,21 +466,13 @@ static long control(unsigned int fd, const void *buf, unsigned long count)
     default:
         return -22;
     }
-
-    if (!a7r3_lut_adjust_valid(next))
-        return -22;
-    if (generation == UINT32_MAX)
-        return -75;
-    adjust = next;
-    publish(sel, mask);
-    return 0;
 }
 
 long a7r3_write_hook(unsigned int fd, const void *buf, unsigned long count)
 {
     long result;
 
-    if (fd < FD_SEL || fd > A7R3_LUT_FD_ASPECT43)
+    if (fd < FD_SEL || fd > A7R3_LUT_FD_BANK)
         return ((long (*)(unsigned int, const void *, unsigned long))(uintptr_t)orig_write)(fd, buf, count);
     if (!try_lock_writer())
         return -16;
@@ -849,14 +646,12 @@ int init_module(void)
     if (!fn_copy_from_user)
         fn_copy_from_user = (void *)kallsyms_lookup_name("__copy_from_user");
     fn_capable    = (void *)kallsyms_lookup_name("capable");
-    fn_vmalloc    = (void *)kallsyms_lookup_name("vmalloc");
-    fn_vfree      = (void *)kallsyms_lookup_name("vfree");
     syscall_table = (uint32_t *)kallsyms_lookup_name("sys_call_table");
     if (!fn_capable || !fn_copy_from_user || !syscall_table || !syscall_table[NR_WRITE])
         return -38;
 
     orig_write = syscall_table[NR_WRITE];
-    publish(0u, 15u);
+    publish_off(15u);
     build_all_patches();
     ret = stop_machine(do_patch_all, 0, 0);
     on_each_cpu(invalidate_instructions, 0, 1);

@@ -627,11 +627,18 @@ def ensure_fl4_kmod_loaded(backend, sh, lut_ko: Path, bundle_path: Path | None) 
         if not bundle_path.is_file():
             raise FileNotFoundError(f"找不到 LUT 包文件: {bundle_path}")
         bdata = bundle_path.read_bytes()
-        if len(bdata) < 24 or len(bdata) > 40960 or bdata[:8] != b"ZVLOOK01":
-            raise ValueError(f"无效的 ZVLOOK01 LUT 包: {bundle_path}")
+        if len(bdata) >= 24 and len(bdata) <= 52000 and bdata[:8] == b"ZVLOOK01":
+            remote_bundle = "/tmp_bt/a7r3_looks.bin"
+            stale_bundle = "/tmp_bt/a7r3_looks.zplook"
+        elif len(bdata) >= 28 and len(bdata) <= 172032 and bdata[:8] == b"ZPLOOK01":
+            remote_bundle = "/tmp_bt/a7r3_looks.zplook"
+            stale_bundle = "/tmp_bt/a7r3_looks.bin"
+        else:
+            raise ValueError(f"无效的 ZVLOOK01/ZPLOOK01 LUT 包: {bundle_path}")
         check_tmpbt_space(sh, len(bdata) + 4096)
-        upload_tmpbt(backend, sh, "/tmp_bt/a7r3_looks.bin", bdata)
-        print(f"[+] 已上传 /tmp_bt/a7r3_looks.bin ({len(bdata)} bytes)")
+        sh(f"rm -f {stale_bundle}")
+        upload_tmpbt(backend, sh, remote_bundle, bdata)
+        print(f"[+] 已上传 {remote_bundle} ({len(bdata)} bytes)")
 
     mods = sh("/bin/busybox cat /proc/modules 2>/dev/null || true")
     if "a7r3_fl4 " in mods:

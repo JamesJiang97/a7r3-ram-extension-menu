@@ -1,5 +1,6 @@
 # Build outputs & compiled binaries
 build/
+sd_card/
 *.so
 !prebuilt/
 !prebuilt/demo_native_tab7_ram.so

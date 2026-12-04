@@ -1,13 +1,27 @@
 #include "a7r3_lut.h"
 #include "a7r3_sys.h"
 #include "../kmod/a7r3_fl4_abi.h"
+#include "../kmod/a7r3_fl4_data.h"
 
-#define RAM_LOOK_PATH   "/tmp_bt/a7r3_looks.bin"
-#define RAM_DIGEST_PATH "/tmp_bt/a7r3_lut.dig"
-#define BUNDLE_HEADER   20u
-#define BUNDLE_ENTRY    2156u
-#define BUNDLE_MAX      (BUNDLE_HEADER + A7R3_LUT_MAX_LOOKS * BUNDLE_ENTRY + 4u)
-#define BUNDLE_BUF_CAP  40960u
+#define RAM_LOOK_BIN_PATH    "/tmp_bt/a7r3_looks.bin"
+#define RAM_LOOK_ZPLOOK_PATH "/tmp_bt/a7r3_looks.zplook"
+#define RAM_DIGEST_PATH      "/tmp_bt/a7r3_lut.dig"
+
+/* Legacy ZVLOOK01 (.bin) bundle geometry */
+#define ZVL_HEADER           20u
+#define ZVL_ENTRY            2156u
+#define ZVL_MAX_BYTES        (ZVL_HEADER + (unsigned)A7R3_LUT_MAX_DYN_LOOKS * ZVL_ENTRY + 4u)
+
+/* ZPLOOK01 (.zplook) bundle geometry */
+#define ZPL_HEADER           24u
+#define ZPL_ENTRY            2604u
+#define ZPL_MAX_BYTES        (ZPL_HEADER + A7R3_LUT_MAX_LOOKS_V2 * ZPL_ENTRY + 4u)
+
+#define BUNDLE_BUF_CAP       172032u
+
+#define FMT_NONE             0
+#define FMT_ZVLOOK           1
+#define FMT_ZPLOOK           2
 
 /* Verified A7R3 v3.10 libInfraFsys.so + libInfraMediaCommon.so offsets */
 #define FSYS_GET_DRV_FROM_PATH 0x00016af1UL
@@ -28,8 +42,8 @@
 #define MC_TNTFS_FCLOSE        0x0001abb1UL
 #define MC_TNTFS_FREAD         0x0001ac6dUL
 
-typedef void    *(*lut_fsys_get_drv_fn)(const char *path, uint8_t *out_fs_type);
-typedef int      (*lut_fsys_get_mutex_fn)(const char *path, int *out_mutex_id);
+typedef int      (*lut_fsys_get_drv_fn)(const char *path, void **out_drv);
+typedef int      (*lut_fsys_get_mutex_fn)(void *dev_name);
 typedef int      (*lut_fsys_unlock_dev_fn)(int mutex_id);
 typedef unsigned (*lut_fsys_mount_drives_fn)(void);
 typedef void     (*lut_fsys_set_ctx_fn)(void *ctx);
@@ -45,38 +59,68 @@ typedef void    *(*lut_tntfs_fopen_fn)(const char *path, const char *mode);
 typedef int      (*lut_tntfs_fread_fn)(void *fp, void *buf, int len);
 typedef int      (*lut_tntfs_fclose_fn)(void *fp);
 
+struct lut_pack_desc {
+    char label[32];
+    char path[80];
+    char pf_drive;
+    uint8_t is_tmp;
+    uint8_t is_tntfs;
+    uint8_t is_zplook;
+};
+
+struct decoded_look_raw {
+    uint32_t mask;
+    uint32_t flags;
+    uint32_t grid_enabled;
+    int16_t  matrix[9];
+    int16_t  coef[8];
+    uint32_t gamma96[96];
+    uint32_t grid1620[405];
+    int      monochrome;
+};
+
 static int g_lut_installed;
 static int g_kmod_ready;
+static int g_kmod_abi; /* 0=none, 1=legacy v1, 2=ping-pong v2 */
+static int g_bundle_fmt;
 static int g_num_looks;
 static uint32_t g_active_digest;
 
 static int g_selected_idx;
-static int g_strength_idx = 9; /* 100% */
-static int g_contrast_idx = 3; /* 0 */
-static int g_sat_idx      = 3; /* 0 */
-static int g_fade_idx     = 0; /* 0 */
+static int g_strength_idx   = 9; /* 100% (index 9 in 10%..200%) */
+static int g_contrast_idx   = 3; /* 0 */
+static int g_sat_idx        = 3; /* 0 */
+static int g_fade_idx       = 0; /* 0 */
+static int g_highlights_idx = 3; /* 0 */
+static int g_shadows_idx    = 3; /* 0 */
+
+static int g_pack_count;
+static int g_pack_selected = -1;
+static struct lut_pack_desc g_packs[A7R3_LUT_MAX_PACKS];
 
 static char g_look_names[A7R3_LUT_MAX_TOTAL][32];
 static uint8_t g_bundle_buf[BUNDLE_BUF_CAP] __attribute__((aligned(16)));
+static A7r3BankPacket g_bank __attribute__((aligned(16)));
 static A7r3LookSlotPacket g_pkt __attribute__((aligned(16)));
+static struct decoded_look_raw g_raw_tmp __attribute__((aligned(16)));
 static uint8_t g_find_info[128] __attribute__((aligned(16)));
 
-static lut_fsys_get_drv_fn     g_fsys_get_drv;
-static lut_fsys_get_mutex_fn   g_fsys_get_mutex;
-static lut_fsys_unlock_dev_fn  g_fsys_unlock_dev;
+static lut_fsys_get_drv_fn      g_fsys_get_drv;
+static lut_fsys_get_mutex_fn    g_fsys_get_mutex;
+static lut_fsys_unlock_dev_fn   g_fsys_unlock_dev;
 static lut_fsys_mount_drives_fn g_fsys_mount_drives;
-static lut_fsys_set_ctx_fn     g_fsys_set_ctx;
-static lut_prfile_fsfirst_fn   g_prfile_fsfirst;
-static lut_prfile_fsnext_fn    g_prfile_fsnext;
-static lut_pf2_fopen_fn        g_pf2_fopen;
-static lut_pf2_fread_fn        g_pf2_fread;
-static lut_pf2_fclose_fn       g_pf2_fclose;
-static lut_tntfs_opendir_fn    g_tntfs_opendir;
-static lut_tntfs_readdir_fn    g_tntfs_readdir;
-static lut_tntfs_closedir_fn   g_tntfs_closedir;
-static lut_tntfs_fopen_fn      g_tntfs_fopen;
-static lut_tntfs_fread_fn      g_tntfs_fread;
-static lut_tntfs_fclose_fn     g_tntfs_fclose;
+static lut_fsys_set_ctx_fn      g_fsys_set_ctx;
+static lut_prfile_fsfirst_fn    g_prfile_fsfirst;
+static lut_prfile_fsnext_fn     g_prfile_fsnext;
+static lut_pf2_fopen_fn         g_pf2_fopen;
+static lut_pf2_fread_fn         g_pf2_fread;
+static lut_pf2_fclose_fn        g_pf2_fclose;
+static lut_tntfs_opendir_fn     g_tntfs_opendir;
+static lut_tntfs_readdir_fn     g_tntfs_readdir;
+static lut_tntfs_closedir_fn    g_tntfs_closedir;
+static lut_tntfs_fopen_fn       g_tntfs_fopen;
+static lut_tntfs_fread_fn       g_tntfs_fread;
+static lut_tntfs_fclose_fn      g_tntfs_fclose;
 
 static void mem_copy_u8(void *dst, const void *src, unsigned n)
 {
@@ -107,26 +151,61 @@ static void str_copy_cap(char *dst, const char *src, unsigned cap)
     dst[i] = '\0';
 }
 
-static int ends_with_ci4(const char *s, const char *ext4)
+static char ascii_lo(char c)
 {
-    unsigned len = 0u, i;
-    if (!s)
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+static int ends_with_ci(const char *s, const char *ext)
+{
+    unsigned slen = 0u, elen = 0u, i;
+    if (!s || !ext)
         return 0;
-    while (s[len])
-        len++;
-    if (len < 4u)
+    while (s[slen]) slen++;
+    while (ext[elen]) elen++;
+    if (slen < elen)
         return 0;
-    for (i = 0u; i < 4u; i++) {
-        char a = s[len - 4u + i];
-        char b = ext4[i];
-        if (a >= 'A' && a <= 'Z')
-            a = (char)(a + ('a' - 'A'));
-        if (b >= 'A' && b <= 'Z')
-            b = (char)(b + ('a' - 'A'));
-        if (a != b)
+    for (i = 0u; i < elen; i++) {
+        if (ascii_lo(s[slen - elen + i]) != ascii_lo(ext[i]))
             return 0;
     }
     return 1;
+}
+
+static int str_contains_ci(const char *hay, const char *needle)
+{
+    unsigned i;
+    if (!hay || !needle || !needle[0])
+        return 0;
+    for (i = 0u; hay[i]; i++) {
+        unsigned j = 0u;
+        while (needle[j] && hay[i + j] && ascii_lo(hay[i + j]) == needle[j])
+            j++;
+        if (!needle[j])
+            return 1;
+    }
+    return 0;
+}
+
+static int str_has_tok_ci(const char *s, const char *tok)
+{
+    unsigned i, tlen = 0u;
+    if (!s || !tok || !tok[0])
+        return 0;
+    while (tok[tlen]) tlen++;
+    for (i = 0u; s[i]; i++) {
+        unsigned j = 0u;
+        while (j < tlen && s[i + j] && ascii_lo(s[i + j]) == tok[j])
+            j++;
+        if (j == tlen) {
+            int l_ok = (i == 0u) || s[i - 1u] == '-' || s[i - 1u] == '_' || s[i - 1u] == ' ';
+            char rc = s[i + tlen];
+            int r_ok = (rc == '\0') || rc == '-' || rc == '_' || rc == ' ';
+            if (l_ok && r_ok)
+                return 1;
+        }
+    }
+    return 0;
 }
 
 static uint32_t rd_le32(const uint8_t *p)
@@ -155,44 +234,13 @@ static long kmod_write(unsigned fd, unsigned long buf_arg, unsigned long count)
     return a7r3_sys3(A7R3_SYS_WRITE, (long)fd, (long)buf_arg, (long)count);
 }
 
-static int kmod_check_ready(void)
+static int detect_kmod_abi(void)
 {
-    return kmod_write(A7R3_LUT_FD_STAT, 0UL, 0UL) == 0L;
-}
-
-static A7r3LookAdjust current_adjust(void)
-{
-    static const int8_t lvl7[7] = { -6, -4, -2, 0, 2, 4, 6 };
-    A7r3LookAdjust a;
-    int ci = g_contrast_idx;
-    int si = g_sat_idx;
-    int fi = g_fade_idx;
-    int ti = g_strength_idx;
-
-    if (ci < 0) ci = 0; else if (ci > 6) ci = 6;
-    if (si < 0) si = 0; else if (si > 6) si = 6;
-    if (fi < 0) fi = 0; else if (fi > 9) fi = 9;
-    if (ti < 0) ti = 0; else if (ti > 9) ti = 9;
-
-    a.contrast   = lvl7[ci];
-    a.saturation = lvl7[si];
-    a.highlights = 0;
-    a.shadows    = 0;
-    a.fade       = (uint8_t)fi;
-    a.strength10 = (uint8_t)(ti + 1);
-    return a;
-}
-
-static void push_live_apply(void)
-{
-    int sel = g_selected_idx;
-    if (!g_kmod_ready)
-        return;
-    if (sel < 0 || sel > g_num_looks)
-        sel = 0;
-    kmod_write(A7R3_LUT_FD_APPLY,
-               (unsigned long)a7r3_lut_pack_adjust(current_adjust()),
-               (unsigned long)sel);
+    if (kmod_write(A7R3_LUT_FD_BANK, 0UL, 0UL) == 0L)
+        return 2;
+    if (kmod_write(A7R3_LUT_FD_STAT, 0UL, 0UL) == 0L)
+        return 1;
+    return 0;
 }
 
 static int validate_entry_text(const uint8_t *src, unsigned size, char *short_name)
@@ -231,7 +279,28 @@ static int validate_entry_text(const uint8_t *src, unsigned size, char *short_na
     return 0;
 }
 
-static void decode_entry_pkt(const uint8_t *e, unsigned slot, A7r3LookSlotPacket *pkt)
+static int is_monochrome_look(const char *look_id, const int16_t mat[9])
+{
+    unsigned c;
+    if (look_id && look_id[0]) {
+        if (str_contains_ci(look_id, "mono") ||
+            str_contains_ci(look_id, "sepia") ||
+            str_has_tok_ci(look_id, "bw") ||
+            str_has_tok_ci(look_id, "se"))
+            return 1;
+    }
+    for (c = 0u; c < 3u; c++) {
+        int32_t d01 = (int32_t)mat[c] - (int32_t)mat[3u + c];
+        int32_t d12 = (int32_t)mat[3u + c] - (int32_t)mat[6u + c];
+        if (d01 < 0) d01 = -d01;
+        if (d12 < 0) d12 = -d12;
+        if (d01 > 2 || d12 > 2)
+            return 0;
+    }
+    return 1;
+}
+
+static void decode_zvlook_entry_pkt(const uint8_t *e, unsigned slot, A7r3LookSlotPacket *pkt)
 {
     pkt->slot_idx = (uint32_t)slot;
     pkt->grid_enabled = rd_le32(e + 100u);
@@ -242,57 +311,317 @@ static void decode_entry_pkt(const uint8_t *e, unsigned slot, A7r3LookSlotPacket
     mem_copy_u8(pkt->grid1620, e + 532u, (unsigned)sizeof(pkt->grid1620));
 }
 
+static int decode_entry_raw(int fmt, const uint8_t *buf, unsigned idx, struct decoded_look_raw *raw)
+{
+    char look_id[33];
+    unsigned j;
+
+    if (fmt == FMT_ZVLOOK) {
+        const uint8_t *e = buf + ZVL_HEADER + idx * ZVL_ENTRY;
+        mem_copy_u8(look_id, e, 32u);
+        look_id[32] = '\0';
+        raw->mask = rd_le32(e + 96u) & 15u;
+        raw->flags = 0u; /* ZVLOOK01 carries absolute matrices */
+        raw->grid_enabled = rd_le32(e + 100u) ? 1u : 0u;
+        mem_copy_u8(raw->matrix, e + 112u, (unsigned)sizeof(raw->matrix));
+        mem_copy_u8(raw->coef, e + 132u, (unsigned)sizeof(raw->coef));
+        mem_copy_u8(raw->gamma96, e + 148u, (unsigned)sizeof(raw->gamma96));
+        mem_copy_u8(raw->grid1620, e + 532u, (unsigned)sizeof(raw->grid1620));
+        raw->monochrome = is_monochrome_look(look_id, raw->matrix);
+        return 0;
+    }
+    if (fmt == FMT_ZPLOOK) {
+        const uint8_t *e = buf + ZPL_HEADER + idx * ZPL_ENTRY;
+        uint32_t prev = 0u;
+        mem_copy_u8(look_id, e, 32u);
+        look_id[32] = '\0';
+        raw->mask = rd_le32(e + 112u) & 15u;
+        raw->flags = rd_le32(e + 116u) & A7R3_LUT_FLAG_MATRIX_MUL;
+        raw->grid_enabled = (raw->mask & 8u) ? 1u : 0u;
+        mem_copy_u8(raw->matrix, e + 120u, (unsigned)sizeof(raw->matrix));
+        mem_copy_u8(raw->coef, e + 156u, (unsigned)sizeof(raw->coef));
+        for (j = 0u; j < 96u; j++) {
+            uint32_t y16 = rd_le32(e + 2196u + j * 4u);
+            uint32_t y10 = (y16 + 32u) >> 6;
+            if (y10 > 1023u) y10 = 1023u;
+            if (y10 < prev) y10 = prev;
+            raw->gamma96[j] = y10;
+            prev = y10;
+        }
+        mem_copy_u8(raw->grid1620, e + 192u, (unsigned)sizeof(raw->grid1620));
+        raw->monochrome = is_monochrome_look(look_id, raw->matrix);
+        return 0;
+    }
+    return -1;
+}
+
 static int parse_and_validate_bundle(const uint8_t *buf, unsigned len,
-                                     int *out_count, uint32_t *out_digest,
+                                     int *out_fmt, int *out_count, uint32_t *out_digest,
                                      char names[A7R3_LUT_MAX_TOTAL][32])
 {
     uint32_t count, digest;
     unsigned i;
 
-    if (len < BUNDLE_HEADER + 4u || len > BUNDLE_MAX)
-        return -1;
-    if (!a7r3_bytes_eq((const char *)buf, "ZVLOOK01", 8u))
-        return -1;
-    if (rd_le32(buf + 8u) != 1u || rd_le32(buf + 16u) != BUNDLE_ENTRY)
-        return -1;
-    count = rd_le32(buf + 12u);
-    if (!count || count > A7R3_LUT_MAX_LOOKS || len != BUNDLE_HEADER + count * BUNDLE_ENTRY + 4u)
-        return -1;
+    if (len >= ZPL_HEADER + 4u && len <= ZPL_MAX_BYTES &&
+        a7r3_bytes_eq((const char *)buf, "ZPLOOK01", 8u)) {
+        if (g_kmod_abi == 1)
+            return -1;
+        if (rd_le32(buf + 8u) != 1u || rd_le32(buf + 16u) != ZPL_ENTRY)
+            return -1;
+        count = rd_le32(buf + 12u);
+        if (!count || count > A7R3_LUT_MAX_LOOKS_V2 ||
+            len != ZPL_HEADER + count * ZPL_ENTRY + 4u)
+            return -1;
+        digest = rd_le32(buf + len - 4u);
+        if (ieee_crc32(buf, len - 4u) != digest)
+            return -1;
 
-    digest = rd_le32(buf + len - 4u);
-    if (ieee_crc32(buf, len - 4u) != digest)
-        return -1;
-
-    str_copy_cap(names[0], "关闭", 32u);
-    for (i = 0u; i < count; i++) {
-        const uint8_t *e = buf + BUNDLE_HEADER + i * BUNDLE_ENTRY;
-        unsigned j;
-        if (ieee_crc32(e, BUNDLE_ENTRY - 4u) != rd_le32(e + BUNDLE_ENTRY - 4u))
-            return -1;
-        if (validate_entry_text(e, 32u, NULL) != 0 ||
-            validate_entry_text(e + 32u, 64u, names[i + 1u]) != 0)
-            return -1;
-        if (!rd_le32(e + 96u) || rd_le32(e + 100u) > 1u ||
-            e[110] || e[111] || e[130] || e[131])
-            return -1;
-        decode_entry_pkt(e, i, &g_pkt);
-        for (j = 0u; j < 9u; j++)
-            if (g_pkt.matrix[j] < -4096 || g_pkt.matrix[j] > 4096)
+        str_copy_cap(names[0], "关闭", 32u);
+        for (i = 0u; i < count; i++) {
+            const uint8_t *e = buf + ZPL_HEADER + i * ZPL_ENTRY;
+            unsigned j;
+            if (ieee_crc32(e, ZPL_ENTRY - 4u) != rd_le32(e + ZPL_ENTRY - 4u))
                 return -1;
-        for (j = 0u; j < 8u; j++)
-            if (g_pkt.coef[j] < (j < 4u ? -256 : 0) || g_pkt.coef[j] > 255)
+            if (validate_entry_text(e, 32u, NULL) != 0 ||
+                validate_entry_text(e + 32u, 64u, names[i + 1u]) != 0)
                 return -1;
-        for (j = 0u; j < 96u; j++)
-            if (g_pkt.gamma96[j] > 1023u || (j && g_pkt.gamma96[j] < g_pkt.gamma96[j - 1u]))
+            if (decode_entry_raw(FMT_ZPLOOK, buf, i, &g_raw_tmp) != 0)
                 return -1;
-        for (j = 0u; j < 405u; j++)
-            if ((g_pkt.grid1620[j] & ~0x007f7f7fu) || (!g_pkt.grid_enabled && g_pkt.grid1620[j]))
+            if (!g_raw_tmp.mask)
                 return -1;
+            for (j = 0u; j < 9u; j++)
+                if (g_raw_tmp.matrix[j] < -4096 || g_raw_tmp.matrix[j] > 4096)
+                    return -1;
+            for (j = 0u; j < 8u; j++)
+                if (g_raw_tmp.coef[j] < (j < 4u ? -256 : 0) || g_raw_tmp.coef[j] > 255)
+                    return -1;
+            for (j = 0u; j < 405u; j++)
+                if (g_raw_tmp.grid1620[j] & ~0x007f7f7fu)
+                    return -1;
+        }
+        *out_fmt = FMT_ZPLOOK;
+        *out_count = (int)count;
+        *out_digest = digest;
+        return 0;
     }
 
-    *out_count = (int)count;
-    *out_digest = digest;
-    return 0;
+    if (len >= ZVL_HEADER + 4u && len <= ZVL_MAX_BYTES &&
+        a7r3_bytes_eq((const char *)buf, "ZVLOOK01", 8u)) {
+        if (rd_le32(buf + 8u) != 1u || rd_le32(buf + 16u) != ZVL_ENTRY)
+            return -1;
+        count = rd_le32(buf + 12u);
+        if (!count || count > A7R3_LUT_MAX_DYN_LOOKS ||
+            len != ZVL_HEADER + count * ZVL_ENTRY + 4u)
+            return -1;
+        if (g_kmod_abi == 1 && count > A7R3_LUT_VISIBLE_LOOKS)
+            return -1;
+
+        digest = rd_le32(buf + len - 4u);
+        if (ieee_crc32(buf, len - 4u) != digest)
+            return -1;
+
+        str_copy_cap(names[0], "关闭", 32u);
+        for (i = 0u; i < count; i++) {
+            const uint8_t *e = buf + ZVL_HEADER + i * ZVL_ENTRY;
+            unsigned j;
+            if (ieee_crc32(e, ZVL_ENTRY - 4u) != rd_le32(e + ZVL_ENTRY - 4u))
+                return -1;
+            if (validate_entry_text(e, 32u, NULL) != 0 ||
+                validate_entry_text(e + 32u, 64u, names[i + 1u]) != 0)
+                return -1;
+            if (!rd_le32(e + 96u) || rd_le32(e + 100u) > 1u ||
+                e[110] || e[111] || e[130] || e[131])
+                return -1;
+            decode_zvlook_entry_pkt(e, i, &g_pkt);
+            for (j = 0u; j < 9u; j++)
+                if (g_pkt.matrix[j] < -4096 || g_pkt.matrix[j] > 4096)
+                    return -1;
+            for (j = 0u; j < 8u; j++)
+                if (g_pkt.coef[j] < (j < 4u ? -256 : 0) || g_pkt.coef[j] > 255)
+                    return -1;
+            for (j = 0u; j < 96u; j++)
+                if (g_pkt.gamma96[j] > 1023u || (j && g_pkt.gamma96[j] < g_pkt.gamma96[j - 1u]))
+                    return -1;
+            for (j = 0u; j < 405u; j++)
+                if ((g_pkt.grid1620[j] & ~0x007f7f7fu) || (!g_pkt.grid_enabled && g_pkt.grid1620[j]))
+                    return -1;
+        }
+        *out_fmt = FMT_ZVLOOK;
+        *out_count = (int)count;
+        *out_digest = digest;
+        return 0;
+    }
+
+    return -1;
+}
+
+static inline int scale_s7(int v, int s_q10)
+{
+    int mag = (v < 0) ? -v : v;
+    int sc = (mag * s_q10 + 512) >> 10;
+    int res = (v < 0) ? -sc : sc;
+    if (res < -64)
+        return -64;
+    if (res > 63)
+        return 63;
+    return res;
+}
+
+static void build_bank_packet(const struct decoded_look_raw *raw, uint32_t sel, A7r3BankPacket *pkt)
+{
+    static const int8_t lvl7[7] = { -6, -4, -2, 0, 2, 4, 6 };
+    static const int16_t eye[9] = { 1024, 0, 0, 0, 1024, 0, 0, 0, 1024 };
+    static const int weights[3] = { 306, 601, 117 };
+
+    int ti = g_strength_idx;
+    int ci = g_contrast_idx;
+    int si = g_sat_idx;
+    int fi = g_fade_idx;
+    int hi = g_highlights_idx;
+    int wi = g_shadows_idx;
+    int blend, contrast, sat, hl, sh, low, high, gain;
+    unsigned int floor_v, i, row, col, k;
+    int matrix[9];
+    uint32_t prev = 0u;
+
+    if (ti < 0) ti = 0; else if (ti > 19) ti = 19;
+    if (ci < 0) ci = 0; else if (ci > 6)  ci = 6;
+    if (si < 0) si = 0; else if (si > 6)  si = 6;
+    if (fi < 0) fi = 0; else if (fi > 9)  fi = 9;
+    if (hi < 0) hi = 0; else if (hi > 6)  hi = 6;
+    if (wi < 0) wi = 0; else if (wi > 6)  wi = 6;
+
+    blend = (int)(((unsigned)(ti + 1) * 52429u + 256u) >> 9);
+    contrast = lvl7[ci];
+    sat      = raw->monochrome ? 0 : lvl7[si];
+    hl       = lvl7[hi];
+    sh       = lvl7[wi];
+    low      = contrast - sh;
+    high     = contrast + hl;
+    floor_v  = (unsigned int)fi * 18u;
+
+    pkt->sel = sel;
+    pkt->mask = raw->mask & 15u;
+    pkt->flags = raw->flags;
+    pkt->grid_enabled = raw->grid_enabled ? 1u : 0u;
+    pkt->pad0 = 0u;
+
+    for (i = 0u; i < 9u; i++)
+        matrix[i] = eye[i] + (((raw->matrix[i] - eye[i]) * blend + 512) >> 10);
+    gain = 1024 + sat * 64;
+    for (row = 0u; row < 3u; row++) {
+        for (col = 0u; col < 3u; col++) {
+            int acc = 0;
+            for (k = 0u; k < 3u; k++) {
+                int mix = ((1024 - gain) * weights[k]) >> 10;
+                if (row == k)
+                    mix += gain;
+                acc += mix * matrix[k * 3u + col];
+            }
+            acc = (acc + 512) >> 10;
+            if (acc > 4096) acc = 4096;
+            else if (acc < -4096) acc = -4096;
+            pkt->matrix[row * 3u + col] = (int16_t)acc;
+        }
+    }
+
+    for (i = 0u; i < 8u; i++) {
+        int neutral = (i < 4u) ? 0 : 128;
+        int val = neutral + (((raw->coef[i] - neutral) * blend + 512) >> 10);
+        if (i >= 4u) {
+            val = (val * (1024 + sat * 48) + 512) >> 10;
+            if (val < 0) val = 0;
+            else if (val > 255) val = 255;
+        } else {
+            if (val < -256) val = -256;
+            else if (val > 255) val = 255;
+        }
+        pkt->coef[i] = (int16_t)val;
+    }
+
+    for (i = 0u; i < 96u; i++) {
+        int base = (int)A7R3_STOCK_GAMMA[i];
+        int target = (int)raw->gamma96[i];
+        int x = base + (((target - base) * blend + 512) >> 10);
+        uint32_t y;
+        if (x < 0) x = 0; else if (x > 1023) x = 1023;
+        y = a7r3_lut_tone_ordinate(x, low, high, floor_v);
+        if (y > 1023u) y = 1023u;
+        if (y < prev) y = prev;
+        pkt->gamma96[i] = y;
+        prev = y;
+    }
+
+    if (pkt->grid_enabled) {
+        for (i = 0u; i < 405u; i++) {
+            uint32_t w = raw->grid1620[i];
+            int a = (int)((w >> 16) & 0x7Fu);
+            int b = (int)((w >> 8) & 0x7Fu);
+            int c = (int)(w & 0x7Fu);
+            int as, bs, cs;
+            if (a >= 64) a -= 128;
+            if (b >= 64) b -= 128;
+            if (c >= 64) c -= 128;
+            as = scale_s7(a, blend);
+            bs = scale_s7(b, blend);
+            cs = scale_s7(c, blend);
+            pkt->grid1620[i] = (((uint32_t)(as & 0x7Fu)) << 16) |
+                               (((uint32_t)(bs & 0x7Fu)) << 8) |
+                               ((uint32_t)(cs & 0x7Fu));
+        }
+    } else {
+        mem_zero_u8(pkt->grid1620, (unsigned)sizeof(pkt->grid1620));
+    }
+}
+
+static A7r3LookAdjust current_adjust_v1(void)
+{
+    static const int8_t lvl7[7] = { -6, -4, -2, 0, 2, 4, 6 };
+    A7r3LookAdjust a;
+    int ci = g_contrast_idx, si = g_sat_idx, fi = g_fade_idx;
+    int hi = g_highlights_idx, wi = g_shadows_idx, ti = g_strength_idx;
+
+    if (ci < 0) ci = 0; else if (ci > 6) ci = 6;
+    if (si < 0) si = 0; else if (si > 6) si = 6;
+    if (fi < 0) fi = 0; else if (fi > 9) fi = 9;
+    if (hi < 0) hi = 0; else if (hi > 6) hi = 6;
+    if (wi < 0) wi = 0; else if (wi > 6) wi = 6;
+    if (ti < 0) ti = 0; else if (ti > 9) ti = 9; /* v1 kmod max strength10 = 10 */
+
+    a.contrast   = lvl7[ci];
+    a.saturation = lvl7[si];
+    a.highlights = lvl7[hi];
+    a.shadows    = lvl7[wi];
+    a.fade       = (uint8_t)fi;
+    a.strength10 = (uint8_t)(ti + 1);
+    return a;
+}
+
+static void push_live_apply(void)
+{
+    int sel = g_selected_idx;
+    if (!g_kmod_ready)
+        return;
+    if (sel < 0 || sel > g_num_looks)
+        sel = 0;
+
+    if (g_kmod_abi == 2) {
+        if (sel == 0) {
+            kmod_write(A7R3_LUT_FD_BANK, 0UL, 1UL);
+            return;
+        }
+        if (decode_entry_raw(g_bundle_fmt, g_bundle_buf, (unsigned)(sel - 1), &g_raw_tmp) != 0)
+            return;
+        build_bank_packet(&g_raw_tmp, (uint32_t)sel, &g_bank);
+        kmod_write(A7R3_LUT_FD_BANK, (unsigned long)(uintptr_t)&g_bank, sizeof(g_bank));
+        return;
+    }
+
+    if (g_kmod_abi == 1) {
+        kmod_write(A7R3_LUT_FD_APPLY,
+                   (unsigned long)a7r3_lut_pack_adjust(current_adjust_v1()),
+                   (unsigned long)sel);
+    }
 }
 
 static uint32_t read_saved_digest(void)
@@ -316,16 +645,12 @@ static void save_digest(uint32_t d)
     }
 }
 
-static int upload_bundle_to_kmod(const uint8_t *buf, int count, uint32_t digest, int keep_sel)
+static int upload_bundle_v1(const uint8_t *buf, int count, uint32_t digest)
 {
     int hot = 0;
     unsigned i;
     long rc;
 
-    if (!g_kmod_ready)
-        return -1;
-
-    /* Check if the exact digest is already active inside a7r3_fl4.ko */
     if (kmod_write(A7R3_LUT_FD_CATALOG, digest, A7R3_LUT_CATALOG_MATCH) == 0L) {
         g_active_digest = digest;
         save_digest(digest);
@@ -348,7 +673,7 @@ static int upload_bundle_to_kmod(const uint8_t *buf, int count, uint32_t digest,
     }
 
     for (i = 0u; i < (unsigned)count; i++) {
-        decode_entry_pkt(buf + BUNDLE_HEADER + i * BUNDLE_ENTRY, i, &g_pkt);
+        decode_zvlook_entry_pkt(buf + ZVL_HEADER + i * ZVL_ENTRY, i, &g_pkt);
         if (kmod_write(A7R3_LUT_FD_LOAD, (unsigned long)(uintptr_t)&g_pkt, sizeof(g_pkt)) != 0L) {
             kmod_write(A7R3_LUT_FD_CATALOG, 0UL,
                        hot ? A7R3_LUT_CATALOG_HOT_ABORT : A7R3_LUT_CATALOG_ABORT);
@@ -357,9 +682,8 @@ static int upload_bundle_to_kmod(const uint8_t *buf, int count, uint32_t digest,
     }
 
     if (hot) {
-        unsigned sel = (keep_sel >= 0 && keep_sel <= count) ? (unsigned)keep_sel : 0u;
-        uint32_t packed = a7r3_lut_pack_adjust(current_adjust());
-        if (kmod_write(A7R3_LUT_FD_CATALOG, packed, A7R3_LUT_CATALOG_HOT_SEL + sel) != 0L ||
+        uint32_t packed = a7r3_lut_pack_adjust(current_adjust_v1());
+        if (kmod_write(A7R3_LUT_FD_CATALOG, packed, A7R3_LUT_CATALOG_HOT_SEL) != 0L ||
             kmod_write(A7R3_LUT_FD_CATALOG, digest, A7R3_LUT_CATALOG_HOT_COMMIT) != 0L) {
             kmod_write(A7R3_LUT_FD_CATALOG, 0UL, A7R3_LUT_CATALOG_HOT_ABORT);
             return -1;
@@ -376,28 +700,12 @@ static int upload_bundle_to_kmod(const uint8_t *buf, int count, uint32_t digest,
     return 0;
 }
 
-static int read_tmp_bundle(unsigned *out_len)
-{
-    int fd = a7r3_open(RAM_LOOK_PATH, A7R3_O_RDONLY, 0);
-    unsigned total = 0u;
-    if (fd < 0)
-        return -1;
-    while (total < BUNDLE_BUF_CAP) {
-        long got = a7r3_read(fd, g_bundle_buf + total, BUNDLE_BUF_CAP - total);
-        if (got <= 0)
-            break;
-        total += (unsigned)got;
-    }
-    a7r3_close(fd);
-    *out_len = total;
-    return (total >= BUNDLE_HEADER + 4u) ? 0 : -1;
-}
-
 static int acquire_drive(char drive, void **out_drv, int *out_mutex, uint8_t *out_fs_type)
 {
     char root_path[8];
-    void *drv;
+    void *drv = NULL;
     int mutex_id = 0;
+    const uint32_t *state_ptr;
 
     if (!g_fsys_get_drv || !g_fsys_get_mutex || !g_fsys_unlock_dev)
         return -1;
@@ -406,39 +714,84 @@ static int acquire_drive(char drive, void **out_drv, int *out_mutex, uint8_t *ou
     root_path[2] = '\\';
     root_path[3] = '\0';
 
-    if (g_fsys_get_mutex(root_path, &mutex_id) != 0)
+    if (g_fsys_get_drv(root_path, &drv) != 0 || !drv || !a7r3_pm_readable(drv, 0x980u))
         return -1;
-    drv = g_fsys_get_drv(root_path, out_fs_type);
-    if (!drv || !a7r3_pm_readable(drv, 0x980u)) {
+    mutex_id = g_fsys_get_mutex((uint8_t *)drv + 0x954);
+    state_ptr = *(const uint32_t *const *)((const uint8_t *)drv + 0x135c);
+    if (!state_ptr || !a7r3_pm_readable(state_ptr, 4u) || ((*state_ptr) & 0x140u) != 0u) {
         g_fsys_unlock_dev(mutex_id);
         return -1;
     }
+    *out_fs_type = *((const uint8_t *)drv + 0x920);
     *out_drv = drv;
     *out_mutex = mutex_id;
     return 0;
 }
 
-static int try_read_sd_dir(char drive, const char *subdir, unsigned *out_len)
+static int is_supported_ext(const char *fname, uint8_t *out_is_zpl, uint32_t *out_min, uint32_t *out_max)
+{
+    if (ends_with_ci(fname, ".zplook") || ends_with_ci(fname, ".zpl")) {
+        if (g_kmod_abi == 1)
+            return 0;
+        *out_is_zpl = 1u;
+        *out_min = ZPL_HEADER + ZPL_ENTRY + 4u;
+        *out_max = ZPL_MAX_BYTES;
+        return 1;
+    }
+    if (ends_with_ci(fname, ".bin")) {
+        *out_is_zpl = 0u;
+        *out_min = ZVL_HEADER + ZVL_ENTRY + 4u;
+        *out_max = ZVL_MAX_BYTES;
+        return 1;
+    }
+    return 0;
+}
+
+static void add_pack_candidate(const char *label, const char *path,
+                               char pf_drive, uint8_t is_tmp, uint8_t is_tntfs, uint8_t is_zpl)
+{
+    int i;
+    if (g_pack_count >= A7R3_LUT_MAX_PACKS)
+        return;
+    for (i = 0; i < g_pack_count; i++) {
+        if (g_packs[i].is_tmp == is_tmp) {
+            const char *a = g_packs[i].path;
+            const char *b = path;
+            unsigned k = 0u;
+            while (a[k] && b[k] && ascii_lo(a[k]) == ascii_lo(b[k]))
+                k++;
+            if (!a[k] && !b[k])
+                return;
+        }
+    }
+    str_copy_cap(g_packs[g_pack_count].label, label, 32u);
+    str_copy_cap(g_packs[g_pack_count].path, path, 80u);
+    g_packs[g_pack_count].pf_drive = pf_drive;
+    g_packs[g_pack_count].is_tmp = is_tmp;
+    g_packs[g_pack_count].is_tntfs = is_tntfs;
+    g_packs[g_pack_count].is_zplook = is_zpl;
+    g_pack_count++;
+}
+
+static void scan_sd_dir_packs(char drive, const char *subdir)
 {
     void *drv = NULL;
     int mutex_id = 0;
     uint8_t fs_type = 0u;
-    char fpath[64];
-    unsigned total = 0u;
+    char fpath[80];
 
     if (acquire_drive(drive, &drv, &mutex_id, &fs_type) != 0)
-        return -1;
+        return;
 
     {
         const char *dev_name = (const char *)drv + 0x954;
         if (a7r3_pm_readable(dev_name, 11u) && a7r3_bytes_eq(dev_name, "/dev/nflash", 11u)) {
             g_fsys_unlock_dev(mutex_id);
-            return -1;
+            return;
         }
     }
 
-    if (fs_type != 0x10u && g_prfile_fsfirst && g_prfile_fsnext &&
-        g_fsys_set_ctx && g_pf2_fopen && g_pf2_fread && g_pf2_fclose) {
+    if (fs_type != 0x10u && g_prfile_fsfirst && g_prfile_fsnext) {
         char pf_main = *((const char *)drv + 0x0a);
         char pf_used;
         char pat[32];
@@ -469,40 +822,26 @@ static int try_read_sd_dir(char drive, const char *subdir, unsigned *out_len)
             if (rc == 0)
                 pf_used = pf_alt;
         }
-        while (rc == 0) {
+        while (rc == 0 && g_pack_count < A7R3_LUT_MAX_PACKS) {
             const char *fname = *(const char *const *)g_find_info;
             uint8_t fat_attr = g_find_info[0x26];
             uint32_t fsz = rd_le32(g_find_info + 0x08);
+            uint8_t is_zpl = 0u;
+            uint32_t min_sz = 0u, max_sz = 0u;
             if (fname && a7r3_pm_readable(fname, 1u) && !(fat_attr & 0x10u) &&
-                fname[0] != '.' && ends_with_ci4(fname, ".bin") &&
-                fsz >= BUNDLE_HEADER + 4u && fsz <= BUNDLE_MAX) {
-                void *ctx = *(void *const *)((const uint8_t *)drv + 0x250);
-                void *fp;
+                fname[0] != '.' && is_supported_ext(fname, &is_zpl, &min_sz, &max_sz) &&
+                fsz >= min_sz && fsz <= max_sz) {
                 unsigned k = 0u, i = 0u;
                 fpath[k++] = pf_used; fpath[k++] = ':'; fpath[k++] = '\\';
                 while (subdir[i] && k + 4u < sizeof(fpath))
                     fpath[k++] = subdir[i++];
                 fpath[k++] = '\\';
                 str_copy_cap(fpath + k, fname, (unsigned)sizeof(fpath) - k);
-                g_fsys_set_ctx(ctx);
-                fp = g_pf2_fopen(fpath, "r");
-                if (fp) {
-                    while (total < BUNDLE_BUF_CAP) {
-                        uint32_t got = g_pf2_fread(g_bundle_buf + total, 1u, BUNDLE_BUF_CAP - total, fp);
-                        if (got == 0u)
-                            break;
-                        total += got;
-                    }
-                    g_pf2_fclose(fp);
-                    if (total >= BUNDLE_HEADER + 4u)
-                        break;
-                    total = 0u;
-                }
+                add_pack_candidate(fname, fpath, drive, 0u, 0u, is_zpl);
             }
             rc = g_prfile_fsnext(drv, g_find_info);
         }
-    } else if (fs_type == 0x10u && g_tntfs_opendir && g_tntfs_readdir && g_tntfs_closedir &&
-               g_tntfs_fopen && g_tntfs_fread && g_tntfs_fclose) {
+    } else if (fs_type == 0x10u && g_tntfs_opendir && g_tntfs_readdir && g_tntfs_closedir) {
         void *dir;
         unsigned dlen = 0u, i = 0u;
         fpath[dlen++] = drive; fpath[dlen++] = ':'; fpath[dlen++] = '\\';
@@ -511,37 +850,26 @@ static int try_read_sd_dir(char drive, const char *subdir, unsigned *out_len)
         fpath[dlen] = '\0';
         dir = g_tntfs_opendir(fpath);
         if (dir) {
-            for (;;) {
+            while (g_pack_count < A7R3_LUT_MAX_PACKS) {
                 const uint8_t *ent = (const uint8_t *)g_tntfs_readdir(dir);
-                uint8_t d_type;
+                uint8_t d_type, is_zpl = 0u;
+                uint32_t min_sz = 0u, max_sz = 0u;
                 const char *fname;
                 if (!ent || !a7r3_pm_readable(ent, 0x14u))
                     break;
                 d_type = ent[0x12];
                 fname = (const char *)(ent + 0x13);
-                if (d_type != 4u && fname[0] != '\0' && fname[0] != '.' && ends_with_ci4(fname, ".bin")) {
-                    char full[64];
-                    void *fp;
+                if (d_type != 4u && fname[0] != '\0' && fname[0] != '.' &&
+                    is_supported_ext(fname, &is_zpl, &min_sz, &max_sz)) {
+                    char full[80];
+                    unsigned fi = 0u;
                     str_copy_cap(full, fpath, (unsigned)sizeof(full));
-                    i = 0u;
-                    while (full[i]) i++;
-                    if (i + 2u < sizeof(full)) {
-                        full[i++] = '\\';
-                        str_copy_cap(full + i, fname, (unsigned)sizeof(full) - i);
+                    while (full[fi]) fi++;
+                    if (fi + 2u < sizeof(full)) {
+                        full[fi++] = '\\';
+                        str_copy_cap(full + fi, fname, (unsigned)sizeof(full) - fi);
                     }
-                    fp = g_tntfs_fopen(full, "rb");
-                    if (fp) {
-                        while (total < BUNDLE_BUF_CAP) {
-                            int got = g_tntfs_fread(fp, g_bundle_buf + total, (int)(BUNDLE_BUF_CAP - total));
-                            if (got <= 0)
-                                break;
-                            total += (unsigned)got;
-                        }
-                        g_tntfs_fclose(fp);
-                        if (total >= BUNDLE_HEADER + 4u)
-                            break;
-                        total = 0u;
-                    }
+                    add_pack_candidate(fname, full, drive, 0u, 1u, is_zpl);
                 }
             }
             g_tntfs_closedir(dir);
@@ -549,65 +877,161 @@ static int try_read_sd_dir(char drive, const char *subdir, unsigned *out_len)
     }
 
     g_fsys_unlock_dev(mutex_id);
-    *out_len = total;
-    return (total >= BUNDLE_HEADER + 4u) ? 0 : -1;
 }
 
-static int try_load_bundle_internal(int prefer_sd)
+static void scan_all_packs(void)
 {
     static const char *const dirs[2] = { "LUT", "ZVC" };
-    static char tmp_names[A7R3_LUT_MAX_TOTAL][32];
-    unsigned len = 0u;
-    int new_cnt = 0;
-    uint32_t new_digest = 0u;
-    int found = 0;
-    unsigned i;
+    g_pack_count = 0;
 
-    if (!g_kmod_ready)
-        return -1;
-
-    if (!prefer_sd && read_tmp_bundle(&len) == 0) {
-        if (parse_and_validate_bundle(g_bundle_buf, len, &new_cnt, &new_digest, tmp_names) == 0)
-            found = 1;
-    }
-
-    if (!found && g_fsys_mount_drives) {
+    if (g_fsys_mount_drives) {
         unsigned drives = g_fsys_mount_drives();
         int d_idx;
         if (drives == 0u)
             drives = 0x7u;
-        for (d_idx = 0; d_idx < 26 && !found; d_idx++) {
+        for (d_idx = 0; d_idx < 26 && g_pack_count < A7R3_LUT_MAX_PACKS; d_idx++) {
             unsigned dir_i;
             if (!(drives & (1u << (unsigned)d_idx)))
                 continue;
-            for (dir_i = 0u; dir_i < 2u && !found; dir_i++) {
-                if (try_read_sd_dir((char)('A' + d_idx), dirs[dir_i], &len) == 0 &&
-                    parse_and_validate_bundle(g_bundle_buf, len, &new_cnt, &new_digest, tmp_names) == 0) {
-                    found = 1;
+            for (dir_i = 0u; dir_i < 2u && g_pack_count < A7R3_LUT_MAX_PACKS; dir_i++)
+                scan_sd_dir_packs((char)('A' + d_idx), dirs[dir_i]);
+        }
+    }
+
+    if (g_kmod_abi != 1 && a7r3_file_exists(RAM_LOOK_ZPLOOK_PATH))
+        add_pack_candidate("内置默认 (.zplook)", RAM_LOOK_ZPLOOK_PATH, 0, 1u, 0u, 1u);
+    if (a7r3_file_exists(RAM_LOOK_BIN_PATH))
+        add_pack_candidate("内置默认 (.bin)", RAM_LOOK_BIN_PATH, 0, 1u, 0u, 0u);
+}
+
+static int read_pack_to_buf(const struct lut_pack_desc *pk, unsigned *out_len)
+{
+    unsigned total = 0u;
+
+    if (pk->is_tmp) {
+        int fd = a7r3_open(pk->path, A7R3_O_RDONLY, 0);
+        if (fd < 0)
+            return -1;
+        while (total < BUNDLE_BUF_CAP) {
+            long got = a7r3_read(fd, g_bundle_buf + total, BUNDLE_BUF_CAP - total);
+            if (got <= 0)
+                break;
+            total += (unsigned)got;
+        }
+        a7r3_close(fd);
+        *out_len = total;
+        return (total >= ZVL_HEADER + 4u) ? 0 : -1;
+    }
+
+    {
+        void *drv = NULL;
+        int mutex_id = 0;
+        uint8_t fs_type = 0u;
+        if (acquire_drive(pk->pf_drive, &drv, &mutex_id, &fs_type) != 0)
+            return -1;
+
+        if (!pk->is_tntfs && fs_type != 0x10u && g_fsys_set_ctx &&
+            g_pf2_fopen && g_pf2_fread && g_pf2_fclose) {
+            void *ctx = *(void *const *)((const uint8_t *)drv + 0x250);
+            void *fp;
+            g_fsys_set_ctx(ctx);
+            fp = g_pf2_fopen(pk->path, "r");
+            if (fp) {
+                while (total < BUNDLE_BUF_CAP) {
+                    uint32_t got = g_pf2_fread(g_bundle_buf + total, 1u, BUNDLE_BUF_CAP - total, fp);
+                    if (got == 0u)
+                        break;
+                    total += got;
                 }
+                g_pf2_fclose(fp);
+            }
+        } else if (pk->is_tntfs && fs_type == 0x10u &&
+                   g_tntfs_fopen && g_tntfs_fread && g_tntfs_fclose) {
+            void *fp = g_tntfs_fopen(pk->path, "rb");
+            if (fp) {
+                while (total < BUNDLE_BUF_CAP) {
+                    int got = g_tntfs_fread(fp, g_bundle_buf + total, (int)(BUNDLE_BUF_CAP - total));
+                    if (got <= 0)
+                        break;
+                    total += (unsigned)got;
+                }
+                g_tntfs_fclose(fp);
+            }
+        }
+        g_fsys_unlock_dev(mutex_id);
+    }
+
+    *out_len = total;
+    return (total >= ZVL_HEADER + 4u) ? 0 : -1;
+}
+
+static int activate_pack_index(int pack_idx)
+{
+    static char tmp_names[A7R3_LUT_MAX_TOTAL][32];
+    unsigned len = 0u;
+    int fmt = FMT_NONE, cnt = 0;
+    uint32_t digest = 0u;
+    unsigned i;
+
+    if (!g_kmod_ready || pack_idx < 0 || pack_idx >= g_pack_count)
+        return -1;
+    if (read_pack_to_buf(&g_packs[pack_idx], &len) != 0)
+        return -1;
+    if (parse_and_validate_bundle(g_bundle_buf, len, &fmt, &cnt, &digest, tmp_names) != 0)
+        return -1;
+
+    if (g_kmod_abi == 1) {
+        if (fmt != FMT_ZVLOOK || upload_bundle_v1(g_bundle_buf, cnt, digest) != 0)
+            return -1;
+    }
+
+    for (i = 0u; i <= (unsigned)cnt; i++)
+        str_copy_cap(g_look_names[i], tmp_names[i], 32u);
+    g_bundle_fmt = fmt;
+    g_num_looks = cnt;
+    g_active_digest = digest;
+    g_pack_selected = pack_idx;
+    g_selected_idx = 0;
+    push_live_apply();
+    a7r3_log_hex("SDK_LUT_LOADED=",
+                 ((unsigned long)(unsigned)cnt << 24) | (digest & 0xffffffUL));
+    return cnt;
+}
+
+static int try_load_bundle_internal(int prefer_sd)
+{
+    int i, cnt;
+    if (!g_kmod_ready)
+        return -1;
+
+    scan_all_packs();
+    a7r3_log_hex("SDK_LUT_PACKS=", (unsigned long)(unsigned)g_pack_count);
+    if (g_pack_count <= 0)
+        return 0;
+
+    if (!prefer_sd) {
+        for (i = 0; i < g_pack_count; i++) {
+            if (g_packs[i].is_tmp) {
+                cnt = activate_pack_index(i);
+                if (cnt > 0)
+                    return cnt;
             }
         }
     }
 
-    if (!found && prefer_sd && read_tmp_bundle(&len) == 0) {
-        if (parse_and_validate_bundle(g_bundle_buf, len, &new_cnt, &new_digest, tmp_names) == 0)
-            found = 1;
+    for (i = 0; i < g_pack_count; i++) {
+        if (!g_packs[i].is_tmp && g_packs[i].is_zplook) {
+            cnt = activate_pack_index(i);
+            if (cnt > 0)
+                return cnt;
+        }
     }
-
-    if (!found)
-        return 0;
-
-    if (upload_bundle_to_kmod(g_bundle_buf, new_cnt, new_digest, 0) != 0)
-        return -1;
-
-    for (i = 0u; i <= (unsigned)new_cnt; i++)
-        str_copy_cap(g_look_names[i], tmp_names[i], 32u);
-    g_num_looks = new_cnt;
-    g_selected_idx = 0;
-    push_live_apply();
-    a7r3_log_hex("SDK_LUT_LOADED=",
-                 ((unsigned long)(unsigned)new_cnt << 24) | (new_digest & 0xffffffUL));
-    return new_cnt;
+    for (i = 0; i < g_pack_count; i++) {
+        cnt = activate_pack_index(i);
+        if (cnt > 0)
+            return cnt;
+    }
+    return 0;
 }
 
 int a7r3_lut_install(void)
@@ -618,9 +1042,13 @@ int a7r3_lut_install(void)
         return 0;
 
     str_copy_cap(g_look_names[0], "关闭", 32u);
+    g_bundle_fmt = FMT_NONE;
     g_num_looks = 0;
     g_selected_idx = 0;
-    g_kmod_ready = kmod_check_ready();
+    g_pack_count = 0;
+    g_pack_selected = -1;
+    g_kmod_abi = detect_kmod_abi();
+    g_kmod_ready = (g_kmod_abi > 0);
 
     fsys_base = a7r3_mod_base("/libInfraFsys.so");
     if (fsys_base) {
@@ -651,6 +1079,7 @@ int a7r3_lut_install(void)
     }
 
     g_lut_installed = 1;
+    a7r3_log_hex("SDK_LUT_ABI=", (unsigned long)(unsigned)g_kmod_abi);
     a7r3_log_hex("SDK_LUT_READY=",
                  ((unsigned long)(g_kmod_ready ? 1u : 0u) << 16) |
                  ((unsigned long)(unsigned)g_num_looks & 0xffffu));
@@ -662,19 +1091,25 @@ void a7r3_lut_remove(void)
     if (!g_lut_installed)
         return;
     g_selected_idx = 0;
-    if (g_kmod_ready)
-        kmod_write(A7R3_LUT_FD_SEL, 0UL, 0UL);
+    if (g_kmod_ready) {
+        if (g_kmod_abi == 2)
+            kmod_write(A7R3_LUT_FD_BANK, 0UL, 1UL);
+        else
+            kmod_write(A7R3_LUT_FD_SEL, 0UL, 0UL);
+    }
     g_lut_installed = 0;
     a7r3_log_hex("SDK_LUT_RESTORED=", 1UL);
 }
 
 void a7r3_lut_reset(void)
 {
-    g_selected_idx = 0;
-    g_strength_idx = 9;
-    g_contrast_idx = 3;
-    g_sat_idx      = 3;
-    g_fade_idx     = 0;
+    g_selected_idx   = 0;
+    g_strength_idx   = 9;
+    g_contrast_idx   = 3;
+    g_sat_idx        = 3;
+    g_fade_idx       = 0;
+    g_highlights_idx = 3;
+    g_shadows_idx    = 3;
     push_live_apply();
 }
 
@@ -682,11 +1117,20 @@ int a7r3_lut_is_ready(void)
 {
     if (!g_lut_installed)
         return 0;
-    if (!g_kmod_ready && kmod_check_ready()) {
-        g_kmod_ready = 1;
-        try_load_bundle_internal(0);
+    if (!g_kmod_ready) {
+        int abi = detect_kmod_abi();
+        if (abi > 0) {
+            g_kmod_abi = abi;
+            g_kmod_ready = 1;
+            try_load_bundle_internal(0);
+        }
     }
     return g_kmod_ready;
+}
+
+int a7r3_lut_get_abi(void)
+{
+    return g_kmod_abi;
 }
 
 int a7r3_lut_count(void)
@@ -701,10 +1145,7 @@ const char *a7r3_lut_get_name(int idx)
     return g_look_names[idx][0] ? g_look_names[idx] : "LUT";
 }
 
-int a7r3_lut_get_selected(void)
-{
-    return g_selected_idx;
-}
+int a7r3_lut_get_selected(void) { return g_selected_idx; }
 
 void a7r3_lut_select(int idx)
 {
@@ -719,8 +1160,9 @@ int a7r3_lut_get_strength(void) { return g_strength_idx; }
 
 void a7r3_lut_set_strength(int idx)
 {
+    int max_i = (g_kmod_abi == 1) ? 9 : 19;
     if (idx < 0) idx = 0;
-    if (idx > 9) idx = 9;
+    if (idx > max_i) idx = max_i;
     g_strength_idx = idx;
     push_live_apply();
 }
@@ -753,6 +1195,51 @@ void a7r3_lut_set_fade(int idx)
     if (idx > 9) idx = 9;
     g_fade_idx = idx;
     push_live_apply();
+}
+
+int a7r3_lut_get_highlights(void) { return g_highlights_idx; }
+
+void a7r3_lut_set_highlights(int idx)
+{
+    if (idx < 0) idx = 0;
+    if (idx > 6) idx = 6;
+    g_highlights_idx = idx;
+    push_live_apply();
+}
+
+int a7r3_lut_get_shadows(void) { return g_shadows_idx; }
+
+void a7r3_lut_set_shadows(int idx)
+{
+    if (idx < 0) idx = 0;
+    if (idx > 6) idx = 6;
+    g_shadows_idx = idx;
+    push_live_apply();
+}
+
+int a7r3_lut_pack_count(void) { return g_pack_count; }
+
+const char *a7r3_lut_pack_name(int idx)
+{
+    if (idx < 0 || idx >= g_pack_count)
+        return "刷新LUT包";
+    return g_packs[idx].label[0] ? g_packs[idx].label : "LUT包";
+}
+
+int a7r3_lut_pack_selected(void)
+{
+    return (g_pack_selected >= 0 && g_pack_selected < g_pack_count) ? g_pack_selected : 0;
+}
+
+int a7r3_lut_pack_select(int idx)
+{
+    int cnt;
+    if (!a7r3_lut_is_ready())
+        return -1;
+    if (idx < 0 || idx >= g_pack_count)
+        return a7r3_lut_rescan_sd_sync();
+    cnt = activate_pack_index(idx);
+    return (cnt >= 0) ? cnt : -1;
 }
 
 int a7r3_lut_rescan_sd_sync(void)

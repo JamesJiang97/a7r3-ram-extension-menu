@@ -33,11 +33,13 @@
 #define VU2_GRP_NAV_REAL          0x005384f5UL /* Thumb */
 
 #define VU2_BELT_VPTR             0x008b3ad0UL
-#define VU2_POPUP_GET_CNT_REAL    0x0053be95UL /* Thumb: arg = mlt + 0x0f7c8 */
+#define VU2_POPUP_GET_CNT_REAL    0x0053be95UL /* Thumb: arg = PAS_MenuListPopup * */
 #define VU2_MLT_POPUP_OFF         0x0f7c8u
-#define VU2_POPUP_MAX_VIS_OFF     0x15ac8u     /* mlt + 0x0f7c8 + 0x6300 */
-#define VU2_POPUP_TOP_OFF         0x15ad4u
-#define VU2_POPUP_OPEN_OFF        0x15ad6u
+#define VU2_CAT_POPUP_OFF         0x0baa8u
+#define VU2_POPUP_MAX_VIS_REL     0x6300u
+#define VU2_POPUP_TOP_REL         0x630cu
+#define VU2_POPUP_HLT_REL         0x630du
+#define VU2_POPUP_OPEN_REL        0x630eu
 
 /* Verified A7R3 v3.10 viewUnified7.so (White Balance dedicated page) */
 #define VU7_VIEW_WB_VPTR          0x0007dd10UL
@@ -205,15 +207,26 @@ static int hook_vsm_ev(void *self, void *ev, void *arg)
         const uint8_t *vp = (const uint8_t *)self;
         int state = *(const int *)(vp + 0x04u);
         int level = *(const int *)(vp + 0x130u);
-        void *mlt = g_cur_mlt;
-        if (state == 1 && level == 2 && mlt && g_popup_get_cnt &&
-            a7r3_pm_readable(mlt, VU2_POPUP_OPEN_OFF + 8u) &&
-            *(const unsigned long *)mlt == (g_vu2_base + VU2_MLT_VPTR) &&
-            *(const uint8_t *)((const uint8_t *)mlt + VU2_POPUP_OPEN_OFF) == 1u) {
-            int cnt = g_popup_get_cnt((uint8_t *)mlt + VU2_MLT_POPUP_OFF);
+        const uint8_t *popup = NULL;
+        if (state == 1 && level == 2) {
+            const uint8_t *mlt = (const uint8_t *)g_cur_mlt;
+            if (mlt &&
+                a7r3_pm_readable(mlt, VU2_MLT_POPUP_OFF + VU2_POPUP_OPEN_REL + 8u) &&
+                *(const unsigned long *)mlt == (g_vu2_base + VU2_MLT_VPTR))
+                popup = mlt + VU2_MLT_POPUP_OFF;
+        } else if (state == 5 && level == 4) {
+            const uint8_t *cat = (const uint8_t *)g_cur_cat_wgt;
+            if (cat &&
+                a7r3_pm_readable(cat, VU2_CAT_POPUP_OFF + VU2_POPUP_OPEN_REL + 8u) &&
+                *(const unsigned long *)cat == (g_vu2_base + VU2_CAT_VPTR))
+                popup = cat + VU2_CAT_POPUP_OFF;
+        }
+        if (popup && g_popup_get_cnt &&
+            *(const uint8_t *)(popup + VU2_POPUP_OPEN_REL) == 1u) {
+            int cnt = g_popup_get_cnt((void *)(uintptr_t)popup);
             if (cnt >= 1 && cnt <= 64)
                 g_cur_popup_cnt = cnt;
-        } else if (state != 1 || level != 2) {
+        } else {
             g_cur_popup_cnt = -1;
         }
     }
@@ -406,13 +419,35 @@ static int wait_int_eq(const volatile int *addr, int target, unsigned timeout_ms
     return (*addr == target);
 }
 
-static int handle_popup_tap(const uint8_t *vsm, const uint8_t *mlt, int x, int y)
+static int is_bottom_right_back(int x, int y)
+{
+    return (x >= 480 && x < 640 && y >= 430 && y < 480);
+}
+
+static int popup_cur_item(const uint8_t *popup)
+{
+    return (int)*(const volatile uint8_t *)(popup + VU2_POPUP_TOP_REL) +
+           (int)*(const volatile uint8_t *)(popup + VU2_POPUP_HLT_REL);
+}
+
+static int wait_popup_item_eq(const uint8_t *popup, int target, unsigned timeout_ms)
+{
+    unsigned start = a7r3_now_ms();
+    while ((unsigned)(a7r3_now_ms() - start) < timeout_ms) {
+        if (popup_cur_item(popup) == target)
+            return 1;
+        a7r3_nanosleep_ms(10u);
+    }
+    return (popup_cur_item(popup) == target);
+}
+
+static int handle_popup_tap(const uint8_t *vsm, const uint8_t *popup,
+                            int expect_state, int expect_level, int x, int y)
 {
     int vis_row, top, max_vis, target, cur, step;
-    const volatile int *opt_ptr;
 
-    /* Outside modal popup box -> cancel and return without applying selection */
-    if (x < 49 || x >= 592 || y < 21 || y >= 456) {
+    /* Outside modal popup box or bottom-right back -> cancel and close popup */
+    if (x < 49 || x >= 592 || y < 21 || y >= 456 || is_bottom_right_back(x, y)) {
         a7r3_input_send_key_click(A7R3_KEY_MENU, 20u);
         return 1;
     }
@@ -425,37 +460,38 @@ static int handle_popup_tap(const uint8_t *vsm, const uint8_t *mlt, int x, int y
     if (vis_row < 0 || vis_row >= 6)
         return 0;
 
-    max_vis = (int)*(const uint8_t *)(mlt + VU2_POPUP_MAX_VIS_OFF);
+    max_vis = (int)*(const uint8_t *)(popup + VU2_POPUP_MAX_VIS_REL);
     if (max_vis <= 0 || max_vis > 6)
         max_vis = 6;
     if (vis_row >= max_vis)
         return 0;
 
-    top = (int)*(const uint8_t *)(mlt + VU2_POPUP_TOP_OFF);
+    top = (int)*(const uint8_t *)(popup + VU2_POPUP_TOP_REL);
     target = top + vis_row;
     if (g_cur_popup_cnt > 0 && target >= g_cur_popup_cnt)
         return 0;
 
-    opt_ptr = (const volatile int *)(vsm + 0x140u);
-    cur = *opt_ptr;
+    cur = popup_cur_item(popup);
     for (step = 0; step < 6 && cur != target; step++) {
         int next_expect;
         unsigned key;
-        if (*(const volatile int *)(vsm + 0x04u) != 1 ||
-            *(const volatile int *)(vsm + 0x130u) != 2 ||
+        if (*(const volatile int *)(vsm + 0x04u) != expect_state ||
+            *(const volatile int *)(vsm + 0x130u) != expect_level ||
+            *(const volatile uint8_t *)(popup + VU2_POPUP_OPEN_REL) != 1u ||
             caution_active())
             return 0;
         key = (target > cur) ? A7R3_KEY_DOWN : A7R3_KEY_UP;
         next_expect = (target > cur) ? (cur + 1) : (cur - 1);
         a7r3_input_send_key_click(key, 18u);
-        if (!wait_int_eq(opt_ptr, next_expect, 160u))
+        if (!wait_popup_item_eq(popup, next_expect, 160u))
             break;
-        cur = *opt_ptr;
+        cur = popup_cur_item(popup);
     }
 
-    if (*opt_ptr == target &&
-        *(const volatile int *)(vsm + 0x04u) == 1 &&
-        *(const volatile int *)(vsm + 0x130u) == 2 &&
+    if (popup_cur_item(popup) == target &&
+        *(const volatile int *)(vsm + 0x04u) == expect_state &&
+        *(const volatile int *)(vsm + 0x130u) == expect_level &&
+        *(const volatile uint8_t *)(popup + VU2_POPUP_OPEN_REL) == 1u &&
         !caution_active()) {
         a7r3_input_send_key_click(A7R3_KEY_ENTER, 20u);
         return 1;
@@ -536,15 +572,10 @@ static int handle_main_menu_tap(const uint8_t *vsm, const uint8_t *mlt, int x, i
     return 0;
 }
 
-static int handle_custom_cat_tap(int x, int y)
+static int handle_custom_cat_tap(const uint8_t *vsm, const uint8_t *cat, int x, int y)
 {
-    const uint8_t *cat = (const uint8_t *)g_cur_cat_wgt;
     int page_rows;
     const volatile int *row_ptr;
-
-    if (!cat || !a7r3_pm_readable(cat, 0x1e0u) ||
-        *(const unsigned long *)cat != (g_vu2_base + VU2_CAT_VPTR))
-        return 0;
 
     if (y >= 65 && y < 125) {
         if (x >= 12 && x <= 220) {
@@ -576,7 +607,10 @@ static int handle_custom_cat_tap(int x, int y)
             g_req_cat_row = -1;
             a7r3_dsb();
         }
-        if (*row_ptr == row) {
+        if (*(const volatile int *)(vsm + 0x04u) == 5 &&
+            *(const volatile int *)(vsm + 0x130u) == 3 &&
+            !caution_active() &&
+            *row_ptr == row) {
             a7r3_input_send_key_click(A7R3_KEY_ENTER, 20u);
             return 1;
         }
@@ -715,28 +749,58 @@ static void process_one_tap(int x, int y)
                 a7r3_input_send_key_click(A7R3_KEY_ENTER, 20u);
                 acted = 1;
             }
+        } else if (is_bottom_right_back(x, y)) {
+            dbg |= 0x20000000u;
+            a7r3_input_send_key_click(A7R3_KEY_MENU, 20u);
+            acted = 1;
         } else if (state == 1) {
             const uint8_t *mlt = (const uint8_t *)g_cur_mlt;
-            if (mlt && a7r3_pm_readable(mlt, VU2_POPUP_OPEN_OFF + 8u) &&
+            if (mlt &&
+                a7r3_pm_readable(mlt, VU2_MLT_POPUP_OFF + VU2_POPUP_OPEN_REL + 8u) &&
                 *(const unsigned long *)mlt == (g_vu2_base + VU2_MLT_VPTR)) {
-                int popup_open = (*(const uint8_t *)(mlt + VU2_POPUP_OPEN_OFF) == 1u);
+                const uint8_t *popup = mlt + VU2_MLT_POPUP_OFF;
+                int popup_open = (*(const uint8_t *)(popup + VU2_POPUP_OPEN_REL) == 1u);
                 if (popup_open)
                     dbg |= 0x40000000u;
                 if (level == 2 && popup_open) {
-                    acted = handle_popup_tap(vsm, mlt, x, y);
+                    acted = handle_popup_tap(vsm, popup, 1, 2, x, y);
                 } else if (level == 1 && !popup_open) {
                     acted = handle_main_menu_tap(vsm, mlt, x, y);
                 }
             }
         } else if (state == 5) {
-            acted = handle_custom_cat_tap(x, y);
+            const uint8_t *cat = (const uint8_t *)g_cur_cat_wgt;
+            if (cat &&
+                a7r3_pm_readable(cat, VU2_CAT_POPUP_OFF + VU2_POPUP_OPEN_REL + 8u) &&
+                *(const unsigned long *)cat == (g_vu2_base + VU2_CAT_VPTR)) {
+                const uint8_t *popup = cat + VU2_CAT_POPUP_OFF;
+                int popup_open = (*(const uint8_t *)(popup + VU2_POPUP_OPEN_REL) == 1u);
+                if (popup_open)
+                    dbg |= 0x40000000u;
+                if (level == 4 && popup_open) {
+                    acted = handle_popup_tap(vsm, popup, 5, 4, x, y);
+                } else if (level == 3 && !popup_open) {
+                    acted = handle_custom_cat_tap(vsm, cat, x, y);
+                }
+            }
         } else if (state == 6) {
             acted = handle_custom_grp_tap(x, y);
         }
     } else if (g_wb_hooked && g_cur_wb_view) {
         dbg = 0x02000000u;
-        if (!caution_active())
-            acted = handle_wb_tap(x, y);
+        if (!caution_active()) {
+            const uint8_t *wb = (const uint8_t *)g_cur_wb_view;
+            if (is_bottom_right_back(x, y) &&
+                a7r3_pm_readable(wb, 0x1a0u) &&
+                *(const unsigned long *)wb == (g_vu7_base + VU7_VIEW_WB_VPTR) &&
+                *(const int *)(wb + 0x04u) == 1) {
+                dbg |= 0x20000000u;
+                a7r3_input_send_key_click(A7R3_KEY_MENU, 20u);
+                acted = 1;
+            } else {
+                acted = handle_wb_tap(x, y);
+            }
+        }
     }
 
     dbg |= ((unsigned)acted & 0xffu);

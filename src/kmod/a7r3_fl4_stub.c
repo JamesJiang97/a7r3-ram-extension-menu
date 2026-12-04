@@ -18,6 +18,23 @@ extern volatile uint32_t a7r3_aspect43_enabled;
 extern volatile uint32_t a7r3_aspect43_bk_hits;
 extern void a7r3_read_snapshot(A7r3LiveSnapshot *snapshot);
 
+volatile uint32_t a7r3_mat_mul_hits;
+volatile uint32_t a7r3_mat_restore_hits;
+
+typedef struct {
+    uint32_t b3;
+    uint8_t  valid;
+    int16_t  stock[9];
+    int16_t  post[9];
+} MatCacheEntry;
+
+static MatCacheEntry mat_cache[8];
+
+static inline int16_t rd16(uint32_t a)
+{
+    return (int16_t)*(const volatile uint16_t *)(uintptr_t)a;
+}
+
 static inline void st16(uint32_t a, uint16_t v)
 {
     *(volatile uint16_t *)(uintptr_t)a = v;
@@ -30,12 +47,56 @@ static void copy_out(uint32_t dst, const int16_t *src, int n)
         st16(dst + (uint32_t)(2 * i), (uint16_t)src[i]);
 }
 
+static void write_mat_pair(uint32_t b3, uint32_t B, const int16_t mat[9])
+{
+    static const uint8_t tidx[9] = { 0, 3, 6, 1, 4, 7, 2, 5, 8 };
+    uint32_t b0, t;
+    int i;
+
+    copy_out(b3 + 0x50u, mat, 9);
+    b0 = *(volatile uint32_t *)(uintptr_t)B;
+    t = b0 ? *(volatile uint32_t *)(uintptr_t)b0 : 0u;
+    if (t != 0u) {
+        for (i = 0; i < 9; i++)
+            st16(t + 0xaeu + (uint32_t)(2 * i), (uint16_t)mat[tidx[i]]);
+    }
+}
+
+static int mat_eq9(const int16_t a[9], const int16_t b[9])
+{
+    int i;
+    for (i = 0; i < 9; i++) {
+        if (a[i] != b[i])
+            return 0;
+    }
+    return 1;
+}
+
+static MatCacheEntry *find_mat_cache(uint32_t b3, int create)
+{
+    MatCacheEntry *empty = 0;
+    unsigned i;
+    for (i = 0u; i < 8u; i++) {
+        if (mat_cache[i].valid && mat_cache[i].b3 == b3)
+            return &mat_cache[i];
+        if (!mat_cache[i].valid && !empty)
+            empty = &mat_cache[i];
+    }
+    if (!create)
+        return 0;
+    if (empty)
+        return empty;
+    return &mat_cache[(b3 >> 4) & 7u];
+}
+
 /* ---- Hook 1: Matrix + Coef at COORD_VA (0x63d7dd12) ---- */
 static void stub_coord_impl(uint32_t C, uint32_t B)
 {
     A7r3LiveSnapshot live;
-    uint32_t mask, b3, b0, t, b2;
-    static const uint8_t tidx[9] = { 0, 3, 6, 1, 4, 7, 2, 5, 8 };
+    uint32_t mask, b3, b2;
+    MatCacheEntry *mc;
+    int16_t cur[9];
+    int16_t final_mat[9];
     int i;
 
     (void)C;
@@ -44,19 +105,59 @@ static void stub_coord_impl(uint32_t C, uint32_t B)
     a7r3_read_snapshot(&live);
     a7r3_last_sampled[A7R3_HOOK_COORD] = live.generation;
     mask = live.mask;
-    if (!live.sel || a7r3_pp_active)
-        return;
     b3 = *(volatile uint32_t *)(uintptr_t)(B + 0x0cu);
     if (b3 == 0u)
         return;
 
-    if (mask & 1u) {
-        copy_out(b3 + 0x50u, live.matrix, 9);
-        b0 = *(volatile uint32_t *)(uintptr_t)B;
-        t = b0 ? *(volatile uint32_t *)(uintptr_t)b0 : 0u;
-        if (t != 0u) {
+    if (!live.sel || a7r3_pp_active || !(mask & 1u)) {
+        mc = find_mat_cache(b3, 0);
+        if (mc && mc->valid == 2u) {
             for (i = 0; i < 9; i++)
-                st16(t + 0xaeu + (uint32_t)(2 * i), (uint16_t)live.matrix[tidx[i]]);
+                cur[i] = rd16(b3 + 0x50u + (uint32_t)(2 * i));
+            if (mat_eq9(cur, mc->post)) {
+                write_mat_pair(b3, B, mc->stock);
+                a7r3_mat_restore_hits++;
+            }
+            mc->valid = 0u;
+        }
+        if (!live.sel || a7r3_pp_active)
+            return;
+    } else {
+        if (live.flags & A7R3_LUT_FLAG_MATRIX_MUL) {
+            const int16_t *stock;
+            int r, c, k;
+            for (i = 0; i < 9; i++)
+                cur[i] = rd16(b3 + 0x50u + (uint32_t)(2 * i));
+            mc = find_mat_cache(b3, 1);
+            if (mc->valid == 2u && mc->b3 == b3 && mat_eq9(cur, mc->post)) {
+                stock = mc->stock;
+            } else {
+                mc->b3 = b3;
+                for (i = 0; i < 9; i++)
+                    mc->stock[i] = cur[i];
+                stock = mc->stock;
+            }
+            for (r = 0; r < 3; r++) {
+                for (c = 0; c < 3; c++) {
+                    int32_t sum = 0;
+                    for (k = 0; k < 3; k++)
+                        sum += (int32_t)live.matrix[r * 3 + k] * (int32_t)stock[k * 3 + c];
+                    sum = (sum + 512) >> 10;
+                    if (sum > 32767) sum = 32767;
+                    else if (sum < -32768) sum = -32768;
+                    final_mat[r * 3 + c] = (int16_t)sum;
+                }
+            }
+            write_mat_pair(b3, B, final_mat);
+            for (i = 0; i < 9; i++)
+                mc->post[i] = final_mat[i];
+            mc->valid = 2u;
+            a7r3_mat_mul_hits++;
+        } else {
+            mc = find_mat_cache(b3, 0);
+            if (mc)
+                mc->valid = 0u;
+            write_mat_pair(b3, B, live.matrix);
         }
     }
 
