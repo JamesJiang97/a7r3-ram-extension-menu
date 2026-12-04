@@ -28,53 +28,52 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | [`v2.2.2-native-tab7`](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/tag/v2.2.2-native-tab7)（[全部 Releases](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/latest)，`prebuilt/` 已同步包含分支最新编译产物） |
-| 随仓库内置 `.so` | [`prebuilt/demo_native_tab7_ram.so`](prebuilt/demo_native_tab7_ram.so)（`160,180 bytes`，纯原创零 Sony 固件字节，开箱即用） |
-| `.so` SHA-256 | `813936da465c60397cfed96131be63356f843b7847d028474bc81f01c5571354` |
-| 随仓库内置 LUT `.ko` | [`prebuilt/a7r3_fl4.ko`](prebuilt/a7r3_fl4.ko)（`17,408 bytes`，`aed98698...ab4d6`）与 [`prebuilt/a7r3_lut_probe.ko`](prebuilt/a7r3_lut_probe.ko)（`3,856 bytes`，`5b1e8687...9fdff`） |
+| 当前版本 | [`v3.0`](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/tag/v3.0)（[全部 Releases](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/latest)，`prebuilt/` 已同步包含 V3 最新编译产物） |
+| 随仓库内置 `.so` | [`prebuilt/demo_native_tab7_ram.so`](prebuilt/demo_native_tab7_ram.so)（`201,568 bytes`，纯原创零 Sony 固件字节，开箱即用且兼容固化入口 SD 自加载） |
+| `.so` SHA-256 | `19efe853acc882fb478a3dca43174fc98686ae46a2bc899ec53ff845883d6e1f` |
+| 随仓库内置 LUT `.ko` | [`prebuilt/a7r3_fl4.ko`](prebuilt/a7r3_fl4.ko)（`19,772 bytes`，`74b0ee4d...ea0`）与 [`prebuilt/a7r3_lut_probe.ko`](prebuilt/a7r3_lut_probe.ko)（`6,380 bytes`，`3346b620...147`） |
 | 随仓库内置 LUT 风格包 | [`prebuilt/default-18.bin`](prebuilt/default-18.bin)（`38,832 bytes`，18 组风格开箱即用，SHA-256 `10324993...13484f`，MIT） |
 | 独立 Release 镜像 | [`demo_native_tab7_ram.so`](https://github.com/Kevin2651486613/a7r3-ram-extension-menu/releases/latest/download/demo_native_tab7_ram.so)（仅当删空 `prebuilt/` 且无本地 `build/` 时兜底拉取） |
 
 ---
 
-## 机内功能与菜单一览（3 页共 18 项）
+## 机内功能与菜单一览（3 主页 + 2 原生二级菜单）
 
-注入成功后，在相机按下 `MENU` 键，顶栏右侧会出现原厂风格的**第 7 个大类「拓展菜单」**（共 3 页、18 个交互项）：
+注入成功后，在相机按下 `MENU` 键，顶栏右侧会出现原厂风格的**第 7 个大类「拓展菜单」**（共 3 主页，其中第 3 页包含 2 个原生 `PAS_MenuListCategorizedItem` 二级菜单，合计 24 项交互控制）：
 
-| 页码 | 菜单项 | 类型 | 功能说明 |
+| 所在位置 | 菜单项 | 类型 | 功能说明 |
 | --- | --- | --- | --- |
+| 第 1 页 | **水平仪与直方图同显** | 开关 | 在电子水平仪模式下同步叠显实时直方图（支持 `/tmp_bt` 与 SD 卡 `A7R3EXT\DUALHUD.BIN` 运行时载荷，无载荷时自动置灰透传） |
+| 第 1 页 | **实时取景画幅遮罩** | 四档选择 | 在实时取景画面通过原生 `ACT_IconGridLine` GPU 合成叠加 `关闭` / `4:3` / `1:1` / `2.35:1` 构图遮罩 |
+| 第 1 页 | **遮罩显示样式** | 三档选择 | 设置实时取景画幅遮罩的显示风格：`半透明` / `纯黑` / `仅框线` |
+| 第 1 页 | **相册显示焦点位置** | 三模式选择 | 回放照片时自动解析 EXIF Sony MakerNote (`0x2027`) 并叠绘像素级无损对焦框（`关闭` / `小` / `大`）；兼容连拍组、`DISP`、放大与 `MENU` 退让 |
+| 第 1 页 | **菜单触摸控制** | 开关 | 为原生按键式界面注入纯内存触摸控制：支持 7 大类直达、标题栏翻页、行项点击、**一级/二级菜单弹窗点选自动切换并关闭**、**屏幕右下角触摸返回**、白平衡滚轮点选，以及相册滑动翻页与双指缩放 |
 | 第 1 页 | **屏蔽曝光补偿波轮** | 开关 | 拦截物理 EV 曝光补偿拨盘事件与轮询状态，防止误触改变曝光 |
-| 第 1 页 | **水平仪与直方图同显** | 开关 | 在电子水平仪模式下同步叠显实时直方图（依赖运行时校验载荷，无载荷时自动置灰并安全透传） |
-| 第 1 页 | **相册显示焦点位置** | 三模式选择 | 回放照片时自动解析 EXIF Sony MakerNote (`0x2027`) 并叠绘像素级无损对焦框（`关闭` / `小` / `大`）；兼容连拍组、`DISP`、放大与 `MENU` 退让，支持三缓冲采样并在删除等原生弹窗期间自动抑制防遮挡 |
-| 第 1 页 | **菜单触摸控制** | 开关 | 为原生按键式界面注入纯内存触摸控制：支持 7 大类点击直达、标题栏翻页、行项点击、二级滚动弹窗、白平衡左侧滚轮点选，以及相册左右滑动翻页、双指缩放、连拍组封面单击进入与组内 1× 双指捏合退出 |
-| 第 1 页 | **快门自定义音效** | 四模式选择 | 控制自定义快门音触发时机（`关闭` / `机械快门启用` / `电子快门启用` / `均启用`），通过机身扬声器 ADF 通道异步播放 |
-| 第 1 页 | **快门音效音量** | 三档选择 | 调节自定义快门音播放音量（`低` / `中` / `高`） |
-| 第 2 页 | **选择快门音效** | 列表选择 | 选择唯一内置测试音效（`内置测试音效`）或 SD 卡 `/SHUTTER_SFX/` 目录下扫描到的 `.wav` 音效 |
-| 第 2 页 | **试听当前快门音效** | 执行 | 立即通过机身扬声器试听当前选中的快门音效 |
-| 第 2 页 | **刷新SD卡音效列表** | 执行 + 弹窗 | 重新扫描卡槽 1 / 卡槽 2（含 exFAT / FAT32）`/SHUTTER_SFX/` 目录下的 `.wav` 文件，并弹出扫描结果提示框 |
-| 第 2 页 | **实时取景画幅遮罩** | 四档选择 | 在实时取景画面通过原生 `ACT_IconGridLine` GPU 合成叠加 `关闭` / `4:3` / `1:1` / `2.35:1` 构图遮罩 |
-| 第 2 页 | **遮罩显示样式** | 三档选择 | 设置实时取景画幅遮罩的显示风格：`半透明` / `纯黑` / `仅框线` |
-| 第 2 页 | **恢复全部默认设置** | 执行 | 一键将拓展菜单内所有增强开关、遮罩与音效选项恢复为默认关闭状态 |
-| 第 3 页 | **自定义 LUT 风格** | 列表选择 | 实时切换机内胶片/LUT 色彩风格（`关闭` + 最多 18 组风格），同步作用于实时取景、EVF 与直出 JPEG；未加载 `a7r3_fl4.ko` 或有效风格包时自动置灰 |
-| 第 3 页 | **LUT 强度** | 10 档选择 | 调节自定义 LUT 混合强度（`10%` ～ `100%`），矩阵、系数、3D 网格与 Gamma 同步插值 |
-| 第 3 页 | **LUT 对比度** | 7 档选择 | 微调曲线对比度（`-6` ～ `+6`） |
-| 第 3 页 | **LUT 饱和度** | 7 档选择 | 微调色彩饱和度（`-6` ～ `+6`） |
-| 第 3 页 | **LUT 褪色** | 10 档选择 | 抬升暗部黑位营造胶片褪色感（`0` ～ `9`） |
-| 第 3 页 | **刷新SD卡LUT包** | 执行 + 弹窗 | 从卡槽 1 / 卡槽 2（FAT32 / exFAT）`/LUT/` 或 `/ZVC/` 目录热加载 `ZVLOOK01` `.bin` 风格包 |
+| 第 2 页 | **原生 4:3 画幅** | 开关 | 纯内存解锁原生 4:3 画幅及 JPEG 尺寸（基于 `a7r3_fl4.ko` 与用户态节点切换，断电恢复） |
+| 第 2 页 | **B门 14-bit RAW** | 开关 | 纯内存解锁 B 门 14-bit RAW 采集（开启长曝降噪时自动回落 12-bit） |
+| 第 2 页 | **5Ghz WiFi** | 六档选择 | 免重启免写盘切换 5GHz Wi-Fi 热点及信道（`关闭` / `自动` / `信道 36` / `信道 44` / `信道 149` / `信道 161`，修改后重开传输生效） |
+| 第 2 页 | **自定义 LUT 风格** | 列表选择 | 实时切换机内胶片/LUT 色彩风格（支持 `ZPLOOK01` `.zplook` 最多 64 组与 `ZVLOOK01` `.bin`，同步作用于实时取景、EVF 与直出 JPEG，含单色保护与 PP 自动旁路） |
+| 第 2 页 | **切换 LUT 包** | 多包切换 | 在 SD 卡 `/LUT/`、`/ZVC/` 目录（支持多达 16 个 `.zplook`/`.bin` 包）或内置风格包之间即时切换 |
+| 第 2 页 | **刷新SD卡LUT包** | 执行 + 弹窗 | 从卡槽 1 / 卡槽 2（FAT32 / exFAT）`/LUT/` 或 `/ZVC/` 目录热扫描加载 `.zplook` / `.bin` 风格包 |
+| 第 3 页 | **LUT 参数调整** | 原生二级菜单 | 进入二级菜单调节 `LUT 强度`（`10%`～`200%`）、`LUT 对比度`（`-6`～`+6`）、`LUT 饱和度`（`-6`～`+6`）、`LUT 高光`（`-6`～`+6`）、`LUT 阴影`（`-6`～`+6`）与 `LUT 褪色`（`0`～`9`） |
+| 第 3 页 | **快门音效设置** | 原生二级菜单 | 进入二级菜单配置 `快门自定义音效`（`关闭` / `机械` / `电子` / `均启用`）、`选择快门音效`、`快门音效音量`（`低`/`中`/`高`）、`试听当前快门音效` 与 `刷新SD卡音效列表` |
+| 第 3 页 | **恢复全部默认设置** | 执行 | 一键将拓展菜单内所有增强开关、遮罩、5GHz Wi-Fi、LUT 与音效选项恢复为默认关闭状态 |
 
 ### 模块与源码对应关系
 
-- 入口与线程管理：[`src/entries/demo_native_tab7.c`](src/entries/demo_native_tab7.c)
+- 入口与线程管理：[`src/entries/demo_native_tab7.c`](src/entries/demo_native_tab7.c)（含双模初始化与加载成功 `"EXT LOADED"` Toast 提示）
 - 原生第 7 大类与设置节点树：[`src/modules/a7r3_native_tab7.c`](src/modules/a7r3_native_tab7.c)
-- 自定义 LUT 管理与 SD 卡热加载：[`src/modules/a7r3_lut.c`](src/modules/a7r3_lut.c) / [`src/modules/a7r3_lut.h`](src/modules/a7r3_lut.h)
-- 纯 RAM 4 管线 LUT 内核模块与只读探针：[`src/kmod/`](src/kmod/)（编译生成 [`prebuilt/a7r3_fl4.ko`](prebuilt/a7r3_fl4.ko) 与 [`prebuilt/a7r3_lut_probe.ko`](prebuilt/a7r3_lut_probe.ko)，构建脚本 [`tools/build_lut_kmod.py`](tools/build_lut_kmod.py)）
-- 纯内存菜单触摸控制：[`src/modules/a7r3_menu_touch.c`](src/modules/a7r3_menu_touch.c)
+- 自定义 LUT 管理与 `ZPLOOK01`/`.bin` SD 卡多包热加载：[`src/modules/a7r3_lut.c`](src/modules/a7r3_lut.c) / [`src/modules/a7r3_lut.h`](src/modules/a7r3_lut.h)
+- SD 卡内核模块自加载（兼容固化入口）：[`src/modules/a7r3_kmod.c`](src/modules/a7r3_kmod.c) / [`src/modules/a7r3_kmod.h`](src/modules/a7r3_kmod.h)
+- 纯 RAM 4 管线 LUT / B门14bit / 原生4:3 内核模块与只读探针：[`src/kmod/`](src/kmod/)（双 Bank Ping-Pong ABI v2，构建脚本 [`tools/build_lut_kmod.py`](tools/build_lut_kmod.py)）
+- B 门 14-bit RAW、原生 4:3 画幅、纯内存 5GHz Wi-Fi 热点：[`a7r3_bulb14.c`](src/modules/a7r3_bulb14.c)、[`a7r3_aspect43.c`](src/modules/a7r3_aspect43.c)、[`a7r3_wifi5g.c`](src/modules/a7r3_wifi5g.c)
+- 纯内存菜单触摸控制：[`src/modules/a7r3_menu_touch.c`](src/modules/a7r3_menu_touch.c)（支持 `state=1/5/6`、二级菜单弹窗与右下角触摸返回）
 - 触控手势与连拍组手势：[`src/modules/a7r3_gesture.c`](src/modules/a7r3_gesture.c)
 - 实时取景画幅遮罩（GPU 合成）：[`src/modules/a7r3_frame_mask.c`](src/modules/a7r3_frame_mask.c)
-- 水平仪与直方图同显：[`src/modules/a7r3_dual_hud.c`](src/modules/a7r3_dual_hud.c) —— 运行时从 `/tmp_bt/dual_hud_payload.bin` 读取载荷，加载前执行 `DHUD` 魔数、精确长度 `2380` 与 FNV-1a-32 校验，失败即降级透传；**编译出的 `.so` 本身含零字节 Sony 布局数据**
+- 水平仪与直方图同显：[`src/modules/a7r3_dual_hud.c`](src/modules/a7r3_dual_hud.c) —— 运行时优先从 `/tmp_bt/dual_hud_payload.bin` 读取载荷，缺失时回退至 SD 卡 `A7R3EXT\DUALHUD.BIN`，加载前执行 `DHUD` 魔数、`2380` 长度与 FNV-1a-32 校验，失败即降级透传；**编译出的 `.so` 本身含零字节 Sony 布局数据**
 - 回放对焦点显示：[`src/modules/a7r3_pb_focus.c`](src/modules/a7r3_pb_focus.c)
 - 电子快门自定义音效：[`src/modules/a7r3_shutter_sfx.c`](src/modules/a7r3_shutter_sfx.c)
-- 底层系统调用、显存采样、输入钩子：[`src/core/`](src/core/)
+- 底层系统调用、显存采样、Toast 叠绘与输入钩子：[`src/core/`](src/core/)
 
 ---
 
@@ -245,6 +244,7 @@ a7r3-ram-extension-menu/
 │   ├── build_addon.py                 # freestanding 编译 .so 与 ELF 严格校验
 │   ├── build_lut_kmod.py              # freestanding 编译 .ko（a7r3_fl4.ko / a7r3_lut_probe.ko）与符号校验
 │   ├── deploy_ram.py                  # 多重边界校验纯 RAM (/tmp_bt) 部署器
+│   ├── export_sd_pack.py              # 一键打包固化入口所需的 sd_card/ (A7R3EXT/ + LUT/) 目录
 │   ├── gen_dual_hud_payload.py        # 提取并校验 viewStlrec.uxc 生成运行时 dual_hud_payload.bin
 │   ├── gen_md3_assets.py              # （归档）仅 legacy MD3 使用
 │   ├── vendor/pmca/                   # 内置精简版 USB/Senser 通信层（ma1co/Sony-PMCA-RE, MIT）
