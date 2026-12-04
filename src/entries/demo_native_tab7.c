@@ -10,6 +10,7 @@
 #include "a7r3_lut.h"
 #include "a7r3_bulb14.h"
 #include "a7r3_aspect43.h"
+#include "a7r3_wifi5g.h"
 #include "a7r3_native_tab7.h"
 
 #define GATE_ARM  "/tmp_bt/addon_arm"
@@ -54,6 +55,7 @@ static void *native_tab7_worker(void *arg)
     a7r3_lut_install();
     a7r3_bulb14_install();
     a7r3_aspect43_install();
+    a7r3_wifi5g_install();
 
     if (a7r3_native_tab7_install() != 0)
         a7r3_log_str("SDK_TAB7_INSTALL_ERR\n");
@@ -80,6 +82,8 @@ static void *native_tab7_worker(void *arg)
                 a7r3_lut_select(0);
 
                 a7r3_native_tab7_remove();
+                a7r3_wifi5g_set_enabled(0);
+                a7r3_wifi5g_remove();
                 a7r3_aspect43_set_enabled(0);
                 a7r3_aspect43_remove();
                 a7r3_bulb14_remove();

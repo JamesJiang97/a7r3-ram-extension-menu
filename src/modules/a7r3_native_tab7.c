@@ -8,6 +8,7 @@
 #include "a7r3_lut.h"
 #include "a7r3_bulb14.h"
 #include "a7r3_aspect43.h"
+#include "a7r3_wifi5g.h"
 #include "a7r3_sys.h"
 
 /* Verified A7R3 v3.10 viewUnified2.so & libObj.so offsets */
@@ -72,7 +73,8 @@
 #define PROC_ID_EXT_LUT_RESCAN       0x7f12
 #define PROC_ID_EXT_BULB14           0x7f13
 #define PROC_ID_EXT_ASPECT43         0x7f14
-#define PROC_ID_EXT_MAX              0x7f14
+#define PROC_ID_EXT_WIFI5G           0x7f15
+#define PROC_ID_EXT_MAX              0x7f15
 
 /* Custom synthetic string resource IDs */
 #define STR_SYN_BASE              0x7f010000u
@@ -136,9 +138,12 @@
 #define STR_SYN_BULB14_G          0x7f01003au
 #define STR_SYN_ASPECT43_T        0x7f01003bu
 #define STR_SYN_ASPECT43_G        0x7f01003cu
+#define STR_SYN_WIFI5G_T          0x7f01003du
+#define STR_SYN_WIFI5G_G          0x7f01003eu
 #define STR_SYN_LUT_STR_BASE      0x7f010040u /* 10 items: 10%..100% */
 #define STR_SYN_LUT_LVL_BASE      0x7f010050u /* 7 items: -6,-4,-2,0,+2,+4,+6 */
 #define STR_SYN_LUT_FADE_BASE     0x7f010060u /* 10 items: 0..9 */
+#define STR_SYN_WIFI5G_OPT_BASE   0x7f010070u /* 6 items: 关闭/自动/36/44/149/161 */
 #define STR_SYN_SFX_ITEM_BASE     0x7f010080u /* up to 17 SFX items */
 #define STR_SYN_LUT_ITEM_BASE     0x7f010100u /* up to 19 LUT items */
 
@@ -323,6 +328,7 @@ DECL_TOGGLE_ITEM(g_p3_lut_fade, STR_SYN_LUT_FADE_T, STR_SYN_LUT_FADE_G, PROC_ID_
 DECL_TOGGLE_ITEM(g_p3_lut_scan, STR_SYN_LUT_SCAN_T, STR_SYN_LUT_SCAN_G, PROC_ID_EXT_LUT_RESCAN)
 DECL_TOGGLE_ITEM(g_p4_bulb14,   STR_SYN_BULB14_T,   STR_SYN_BULB14_G,   PROC_ID_EXT_BULB14)
 DECL_TOGGLE_ITEM(g_p4_aspect43, STR_SYN_ASPECT43_T, STR_SYN_ASPECT43_G, PROC_ID_EXT_ASPECT43)
+DECL_TOGGLE_ITEM(g_p4_wifi5g,   STR_SYN_WIFI5G_T,   STR_SYN_WIFI5G_G,   PROC_ID_EXT_WIFI5G)
 
 #define DECL_OPT_REC(TAG, STR_T, STR_G, ICON, STAT, VAL) \
     static const struct cmn_setting_prop_rec TAG##_recs[] = { \
@@ -414,12 +420,18 @@ static struct cmn_setting_props g_lut_fade_props[10];
 static struct cmn_setting_node g_lut_fade_nodes[10];
 static void *g_lut_fade_ptrs[10];
 
+/* 5GHz Wi-Fi multi-channel options (0..5) */
+static struct cmn_setting_prop_rec g_wifi5g_opt_recs[A7R3_WIFI5G_MODE_COUNT][8];
+static struct cmn_setting_props g_wifi5g_opt_props[A7R3_WIFI5G_MODE_COUNT];
+static struct cmn_setting_node g_wifi5g_opt_nodes[A7R3_WIFI5G_MODE_COUNT];
+static void *g_wifi5g_opt_ptrs[A7R3_WIFI5G_MODE_COUNT];
+
 static struct cmn_setting_node g_opt_nodes_onoff[10];
-static void *g_ev_opt_ptrs[2]       = { &g_opt_nodes_onoff[0], &g_opt_nodes_onoff[1] };
-static void *g_dh_opt_ptrs[2]       = { &g_opt_nodes_onoff[2], &g_opt_nodes_onoff[3] };
-static void *g_tch_opt_ptrs[2]      = { &g_opt_nodes_onoff[4], &g_opt_nodes_onoff[5] };
-static void *g_bulb14_opt_ptrs[2]   = { &g_opt_nodes_onoff[6], &g_opt_nodes_onoff[7] };
-static void *g_aspect43_opt_ptrs[2] = { &g_opt_nodes_onoff[8], &g_opt_nodes_onoff[9] };
+static void *g_ev_opt_ptrs[2]       = { &g_opt_nodes_onoff[0],  &g_opt_nodes_onoff[1] };
+static void *g_dh_opt_ptrs[2]       = { &g_opt_nodes_onoff[2],  &g_opt_nodes_onoff[3] };
+static void *g_tch_opt_ptrs[2]      = { &g_opt_nodes_onoff[4],  &g_opt_nodes_onoff[5] };
+static void *g_bulb14_opt_ptrs[2]   = { &g_opt_nodes_onoff[6],  &g_opt_nodes_onoff[7] };
+static void *g_aspect43_opt_ptrs[2] = { &g_opt_nodes_onoff[8],  &g_opt_nodes_onoff[9] };
 
 static struct cmn_setting_node g_pb_mode_nodes[3];
 static void *g_pb_mode_ptrs[3]   = {
@@ -470,8 +482,8 @@ static void *g_p3_ptrs[6] = {
     &g_p3_nodes[3], &g_p3_nodes[4], &g_p3_nodes[5]
 };
 
-static struct cmn_setting_node g_p4_nodes[2];
-static void *g_p4_ptrs[2] = { &g_p4_nodes[0], &g_p4_nodes[1] };
+static struct cmn_setting_node g_p4_nodes[3];
+static void *g_p4_ptrs[3] = { &g_p4_nodes[0], &g_p4_nodes[1], &g_p4_nodes[2] };
 
 static struct cmn_setting_node g_page_nodes[4];
 static void *g_tab7_page_ptrs[4] = {
@@ -581,6 +593,9 @@ static void build_native_tree_nodes(unsigned node_vptr)
     init_seq_opt_table(node_vptr, g_lut_fade_recs, g_lut_fade_props,
                        g_lut_fade_nodes, g_lut_fade_ptrs,
                        10u, STR_SYN_LUT_FADE_BASE, STR_SYN_LUT_FADE_G);
+    init_seq_opt_table(node_vptr, g_wifi5g_opt_recs, g_wifi5g_opt_props,
+                       g_wifi5g_opt_nodes, g_wifi5g_opt_ptrs,
+                       A7R3_WIFI5G_MODE_COUNT, STR_SYN_WIFI5G_OPT_BASE, STR_SYN_WIFI5G_G);
 
     zero_node(&g_p1_nodes[0], node_vptr, g_ev_opt_ptrs,   2, &g_p1_ev_props);
     zero_node(&g_p1_nodes[1], node_vptr, g_dh_opt_ptrs,   2, &g_p1_dual_props);
@@ -605,11 +620,12 @@ static void build_native_tree_nodes(unsigned node_vptr)
 
     zero_node(&g_p4_nodes[0], node_vptr, g_bulb14_opt_ptrs,   2, &g_p4_bulb14_props);
     zero_node(&g_p4_nodes[1], node_vptr, g_aspect43_opt_ptrs, 2, &g_p4_aspect43_props);
+    zero_node(&g_p4_nodes[2], node_vptr, g_wifi5g_opt_ptrs,   A7R3_WIFI5G_MODE_COUNT, &g_p4_wifi5g_props);
 
     zero_node(&g_page_nodes[0], node_vptr, g_p1_ptrs, 6, &g_page1_props);
     zero_node(&g_page_nodes[1], node_vptr, g_p2_ptrs, 6, &g_page2_props);
     zero_node(&g_page_nodes[2], node_vptr, g_p3_ptrs, 6, &g_page3_props);
-    zero_node(&g_page_nodes[3], node_vptr, g_p4_ptrs, 2, &g_page4_props);
+    zero_node(&g_page_nodes[3], node_vptr, g_p4_ptrs, 3, &g_page4_props);
 
     zero_node(&g_tab7_node, node_vptr, g_tab7_page_ptrs, 4, &g_tab7_props);
 }
@@ -702,6 +718,9 @@ static const char *lookup_synthetic_utf8(unsigned res_id)
     static const char *const lut_fade_labels[10] = {
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
     };
+    static const char *const wifi5g_mode_labels[A7R3_WIFI5G_MODE_COUNT] = {
+        "关闭", "自动", "信道 36", "信道 44", "信道 149", "信道 161"
+    };
 
     if (res_id >= STR_SYN_SFX_ITEM_BASE &&
         res_id < STR_SYN_SFX_ITEM_BASE + A7R3_SFX_MAX_TOTAL) {
@@ -721,6 +740,9 @@ static const char *lookup_synthetic_utf8(unsigned res_id)
         return lut_lvl_labels[res_id - STR_SYN_LUT_LVL_BASE];
     if (res_id >= STR_SYN_LUT_FADE_BASE && res_id < STR_SYN_LUT_FADE_BASE + 10u)
         return lut_fade_labels[res_id - STR_SYN_LUT_FADE_BASE];
+    if (res_id >= STR_SYN_WIFI5G_OPT_BASE &&
+        res_id < STR_SYN_WIFI5G_OPT_BASE + (unsigned)A7R3_WIFI5G_MODE_COUNT)
+        return wifi5g_mode_labels[res_id - STR_SYN_WIFI5G_OPT_BASE];
 
     switch (res_id) {
     case STR_SYN_TAB_TITLE:   return "拓展菜单";
@@ -805,6 +827,11 @@ static const char *lookup_synthetic_utf8(unsigned res_id)
         return a7r3_aspect43_is_ready()
             ? "纯内存解锁原生 4:3 画幅及 JPEG 尺寸（不含 1:1，断电恢复）"
             : "未加载 a7r3_fl4.ko 内核模块，当前不可用";
+    case STR_SYN_WIFI5G_T:    return "5Ghz WiFi";
+    case STR_SYN_WIFI5G_G:
+        return a7r3_wifi5g_is_ready()
+            ? "免重启免写盘切换 5GHz Wi-Fi 热点及信道（修改后重开传输生效）"
+            : "未找到无线服务库，当前不可用";
     case STR_SYN_MASK_T:            return "实时取景画幅遮罩";
     case STR_SYN_MASK_G:            return "在实时取景画面叠加 4:3、1:1 或 2.35:1 构图遮罩";
     case STR_SYN_MASK_43:           return "4:3";
@@ -1003,6 +1030,9 @@ static int mgr_get_value_hook(void *mgr, int proc_id, int *out_val)
         case PROC_ID_EXT_ASPECT43:
             *out_val = a7r3_aspect43_get_enabled() ? 0 : 1;
             return 1;
+        case PROC_ID_EXT_WIFI5G:
+            *out_val = a7r3_wifi5g_get_mode();
+            return 1;
         default:
             *out_val = 0;
             return 1;
@@ -1082,6 +1112,9 @@ static int mgr_set_value_hook(void *mgr, int proc_id, int val)
         case PROC_ID_EXT_ASPECT43:
             a7r3_aspect43_set_enabled(val == 0 ? 1 : 0);
             return 1;
+        case PROC_ID_EXT_WIFI5G:
+            a7r3_wifi5g_set_mode(val);
+            return 1;
         default:
             return 1;
         }
@@ -1100,6 +1133,8 @@ static int mgr_is_grayout_hook(void *mgr, int proc_id)
         return 1;
     if (proc_id == PROC_ID_EXT_ASPECT43 && !a7r3_aspect43_is_ready())
         return 1;
+    if (proc_id == PROC_ID_EXT_WIFI5G && !a7r3_wifi5g_is_ready())
+        return 1;
     if (is_ext_proc(proc_id))
         return 0;
     return g_real_is_grayout(mgr, proc_id);
@@ -1115,6 +1150,8 @@ static int mgr_is_grayout_val_hook(void *mgr, int proc_id, int val)
     if (proc_id == PROC_ID_EXT_BULB14 && !a7r3_bulb14_is_ready())
         return 1;
     if (proc_id == PROC_ID_EXT_ASPECT43 && !a7r3_aspect43_is_ready())
+        return 1;
+    if (proc_id == PROC_ID_EXT_WIFI5G && !a7r3_wifi5g_is_ready())
         return 1;
     if (is_ext_proc(proc_id))
         return 0;
@@ -1167,6 +1204,7 @@ static int mgr_exec_hook(void *mgr, int proc_id)
             a7r3_menu_touch_set_enabled(0);
             a7r3_frame_mask_set_ratio(0);
             a7r3_frame_mask_set_style(0);
+            a7r3_wifi5g_reset();
             a7r3_aspect43_reset();
             a7r3_bulb14_reset();
             a7r3_lut_reset();
