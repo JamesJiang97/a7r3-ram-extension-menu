@@ -81,13 +81,13 @@ python flash_mods/verify_arw_14bit.py <path\to\control.arw> <path\to\bulb_5s.arw
 
 ---
 
-## 3. 原生 4:3 / 1:1 纵横比（`Backup.bin` 94 项尺寸表 + 纯 RAM 原厂菜单解锁）
+## 3. 原生 4:3 纵横比（`Backup.bin` 94 项尺寸表 + 纯 RAM 原厂菜单解锁；1:1 已尝试并搁置）
 
 - **原理说明**：
-  - A7R3 固件底层（`av-cam.bin` / `libObj.so` / `CautionConfig.so`）已内置完整四画幅流水线及 `4:3` / `1:1` 原厂图标资源，仅在两处做了机型屏蔽：
+  - A7R3 固件底层（`av-cam.bin` / `libObj.so` / `CautionConfig.so`）已内置完整四画幅流水线及 `4:3` / `1:1` 原厂图标资源，仅在两处做了机型屏蔽（实机验证：**4:3 完整可用，1:1 拍摄会崩溃，见下方说明**）：
     1. `/setting/Backup.bin` 中 `4:3` / `1:1` 预留的 94 项属性（L/M/S 分辨率与像素数、基准画幅、JPEG 缓冲大小、JPEG 估算体积表）原厂填为 `0` 或 `4×3`/`1×1` 占位符；
     2. 只读 `/usr/lib/CautionConfig.so` 将纵横比根节点 `cmnViewSettingNodeRootStlImageAspectRatio` 的子节点从 4 项 `Default`（`3:2 / 16:9 / 4:3 / 1:1`）收窄为 2 项 `Type01`（`3:2 / 16:9`）。
-  - 本方案**不修改只读 `/usr` 分区**，通过 [flash_backup_aspect_43_11.py](flash_backup_aspect_43_11.py) 填补 `/setting/Backup.bin` 预留表，并在纯 RAM 模块 [a7r3_native_tab7.c](../src/modules/a7r3_native_tab7.c)（[demo_native_tab7_ram.so](../prebuilt/demo_native_tab7_ram.so)）中将 `CautionConfig.so` 纵横比节点恢复为 4 项 `Default`。
+  - 本方案**不修改只读 `/usr` 分区**，通过 [flash_backup_aspect_43_11.py](flash_backup_aspect_43_11.py) 填补 `/setting/Backup.bin` 预留表，并在纯 RAM 模块 [a7r3_native_tab7.c](../src/modules/a7r3_native_tab7.c)（[demo_native_tab7_ram.so](../prebuilt/demo_native_tab7_ram.so)）中给纵横比节点补上 `4:3`，并在 4:3 下补出「JPEG 影像尺寸」的 L / M / S 三档（`7072×5304` / `4592×3448` / `3536×2656`，可切换、可读回）。
 
 ### 写入与回滚 `Backup.bin` 纵横比表（USB Service Mode）
 
@@ -102,11 +102,20 @@ python flash_mods/flash_backup_aspect_43_11.py --flash --restore-driver
 python flash_mods/flash_backup_aspect_43_11.py --rollback --restore-driver
 ```
 
-写入完成并**扣电池冷启**后，使用 `一键注入拓展菜单.bat`（或 `deploy_ram.py`）注入新版 RAM 模块，即可在相机原厂 **拍摄设置1 -> 纵横比** 中直接看到并选择 **`4:3`**（`7072×5304`）与 **`1:1`**（`5304×5304`）。
+### 1:1 为什么没有开放
+
+`Backup.bin` 里仍写入了 1:1 的预留项，但 RAM 模块**不显示 1:1**：切到 1:1 后按快门，相机黑屏约 5 秒后重启，写卡灯不亮、不留文件（只拍 RAW 也一样）。
+曾尝试把 `av-cam.bin` 中 IDT 画幅 `1:1 -> 4` 的 4 处改成 `0`（[patch_avcam_1x1.py](patch_avcam_1x1.py) / [flash_avcam_1x1.py](flash_avcam_1x1.py)），实机无效，已回滚。
+详细过程与可观测性问题见 [ASPECT_43_11_PROGRESS.md](ASPECT_43_11_PROGRESS.md)。
+
+写入完成并**扣电池冷启**后，使用 `一键注入拓展菜单.bat`（或 `deploy_ram.py`）注入新版 RAM 模块，即可在相机原厂 **拍摄设置1 -> 纵横比** 中直接看到并选择 **`4:3`**，并在 **JPEG 影像尺寸** 中切换 L / M / S。
+
+> 4:3 的正确输出依赖已写入闪存的 `Backup.bin`；RAM 模块只负责菜单，关机即清除，每次开机需重新注入。
+> RAM 模块还会把日志镜像到 `/log/addon_persist.log`（逐行 fsync，重启后仍在，便于排查崩溃）。
 
 ---
 
 ## 4. 回滚方法
 
 - **14-bit B 门**：运行 `python flash_mods/flash_avcam_14bit_bulb.py --rollback --restore-driver`，或将原版 `av-cam.bin`（SHA-256 `35e3ff3f931fa725928ab8c7493d4b9842e1f90c3fa7b90ab4e23274256dd800`）写回 `partition_3`（`/system/av-cam.bin`）。
-- **4:3 / 1:1 纵横比**：运行 `python flash_mods/flash_backup_aspect_43_11.py --rollback --restore-driver` 恢复 `/setting/Backup.bin` 全部 94 项；纯 RAM 菜单解锁仅驻留内存，关机即自动清除。
+- **4:3 纵横比**：运行 `python flash_mods/flash_backup_aspect_43_11.py --rollback --restore-driver` 恢复 `/setting/Backup.bin` 全部 94 项；纯 RAM 菜单解锁仅驻留内存，关机即自动清除。
